@@ -1,0 +1,496 @@
+// Una Más · cálculos. Aquí no hay nada de pantalla: solo funciones que reciben
+// datos y devuelven resultados, para poder probarlas con `node --test pruebas/`.
+
+export const RUTINAS = ['A', 'B', 'C'];
+const KG_POR_LB = 0.45359237;
+const TOPE_SUBIDA = 0.10;      // ACSM: subir entre 2 y 10 %
+const MAX_REPS_1RM = 12;       // con más reps el 1RM estimado deja de ser confiable
+const MISMO_PESO = 0.05;       // kg de tolerancia al comparar pesos
+
+// Tipos de equipo: el "paso" es el salto de peso más chico que suele haber en un gym.
+export const TIPOS = {
+  barra: { nombre: 'Barra', paso: { kg: 2.5, lb: 5 }, inicio: { kg: 20, lb: 45 }, ayuda: 'Peso total, con la barra incluida.' },
+  mancuernas: { nombre: 'Mancuernas', paso: { kg: 2, lb: 5 }, inicio: { kg: 10, lb: 20 }, ayuda: 'Peso de una sola mancuerna.' },
+  maquina: { nombre: 'Máquina de placas', paso: { kg: 5, lb: 10 }, inicio: { kg: 20, lb: 40 }, ayuda: 'El peso que marca la máquina.' },
+  discos: { nombre: 'Máquina de discos', paso: { kg: 2.5, lb: 5 }, inicio: { kg: 20, lb: 45 }, ayuda: 'La suma de los discos que pones, sin contar la máquina.' },
+  polea: { nombre: 'Polea', paso: { kg: 2.5, lb: 5 }, inicio: { kg: 10, lb: 20 }, ayuda: 'El peso que marca la polea.' },
+  corporal: { nombre: 'Peso corporal', paso: { kg: 2.5, lb: 5 }, inicio: { kg: 0, lb: 0 }, ayuda: 'Solo el lastre que agregas; 0 si no usas.' },
+};
+
+// ---------- Números y unidades ----------
+
+export const redondear = (n, dec = 2) => Math.round((n + Number.EPSILON) * 10 ** dec) / 10 ** dec;
+export const aKg = (peso, unidad) => (unidad === 'lb' ? peso * KG_POR_LB : peso);
+
+export function convertir(peso, de, a) {
+  if (de === a) return peso;
+  return redondear(de === 'lb' ? peso * KG_POR_LB : peso / KG_POR_LB, 1);
+}
+
+// Fórmula de Epley: peso × (1 + reps / 30). Con 1 rep es el peso mismo.
+export function unRM(peso, reps) {
+  if (!(peso > 0) || !(reps > 0)) return null;
+  return reps === 1 ? peso : peso * (1 + reps / 30);
+}
+
+// Epley al revés: ¿cuántas reps saldrían con otro peso?
+const repsEsperadas = (rm, peso) => (rm / peso - 1) * 30;
+
+// ---------- Esfuerzo: RIR (reps que quedaban) y RPE (@) ----------
+
+// serie.rir es opcional: 0 = no salía otra, 5 = cinco o más. Sin dato se omite; nunca se pone 0.
+export const RIR_MAX = 5;
+const CAMBIO_RIR = 1.5;        // el RIR se estima con ±1 rep de error: un cambio de 1 no dice nada
+export const sinRIR = (rir) => rir === null || rir === undefined;
+export const rpeTxt = (rir) => (sinRIR(rir) ? '' : rir >= RIR_MAX ? '@≤5' : `@${10 - rir}`);
+
+// meta: el RIR con el que se calcula el siguiente peso. minimo: con menos que eso, primero se consolida.
+export function objetivoRIR({ max }) {
+  if (max <= 8) return { meta: 2, minimo: 1, texto: 'Deja unas 2 reps en reserva.' };
+  if (max <= 10) return { meta: 2, minimo: 1, texto: 'Deja 1 o 2 reps en reserva.' };
+  return { meta: 1, minimo: 0, texto: 'Deja 1 rep en reserva; la última serie puede llegar a 0.' };
+}
+
+// ---------- Resumen de un ejercicio en una sesión ----------
+
+export const efectivas = (entrada) => entrada.series.filter((s) => !s.cal);
+
+// El "peso de trabajo" es el más alto del día, sin contar calentamiento.
+export function resumir(entrada, unidad) {
+  const series = efectivas(entrada).map((s) => ({ ...s, peso: convertir(s.peso, s.unidad, unidad), unidad }));
+  if (!series.length) return null;
+  const peso = Math.max(...series.map((s) => s.peso));
+  const deTrabajo = series.filter((s) => s.peso === peso);
+  const reps = deTrabajo.map((s) => s.reps);
+  const rms = series.map((s) => unRM(s.peso, s.reps)).filter((x) => x !== null);
+  return {
+    peso,
+    reps,
+    rir: deTrabajo.at(-1).rir ?? null, // el de la última serie de trabajo
+    series,
+    totalReps: series.reduce((t, s) => t + s.reps, 0),
+    rm: rms.length ? Math.max(...rms) : null,
+  };
+}
+
+// ---------- Doble progresión: primero reps, luego peso ----------
+
+// Cuánto cargar al llegar al tope del rango: el peso con el que, según tu 1RM
+// estimado, vuelves a quedar en el mínimo de reps. Nunca más de 10 %, y siempre
+// en saltos que existan en tu gym (paso). Con esfuerzo ({ rir, meta }) cuenta las
+// reps que quedaban y busca volver al mínimo dejando "meta" en reserva.
+export function siguientePeso(peso, reps, min, paso, corporal = false, esfuerzo = null) {
+  if (corporal || !(peso > 0)) return { peso: redondear(peso + paso), justo: true };
+  const rm = esfuerzo ? peso * (1 + (reps + esfuerzo.rir) / 30) : unRM(peso, reps);
+  const buscadas = min + (esfuerzo?.meta ?? 0);
+  const ideal = Math.min(rm / (1 + buscadas / 30), peso * (1 + TOPE_SUBIDA));
+  const pasos = Math.max(1, Math.floor((ideal - peso) / paso + 1e-9));
+  const nuevo = redondear(peso + pasos * paso);
+  const justo = repsEsperadas(rm, nuevo) >= min - 0.5;
+  // Si el salto más chico es demasiado grande: ¿con cuántas reps ya convendría?
+  const repsAntes = Math.ceil(((nuevo * (1 + min / 30)) / peso - 1) * 30 - 1e-9);
+  return { peso: nuevo, justo, repsAntes, conReserva: Boolean(esfuerzo) && repsEsperadas(rm, nuevo) >= buscadas - 0.5 };
+}
+
+function pesoMenor(peso, reps, min, paso) {
+  const rm = unRM(peso, Math.max(1, reps));
+  const pasos = Math.max(1, Math.ceil((peso - rm / (1 + (min + 1) / 30)) / paso - 1e-9));
+  return Math.max(0, redondear(peso - pasos * paso));
+}
+
+const promedio = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+const quedoCorto = (r, min) => Math.round(promedio(r.reps)) < min;
+
+// previas: entradas anteriores del ejercicio, de la más nueva a la más vieja.
+// Devuelve { tipo, peso, reps[], motivo, nota }.
+export function recomendar(previas, plan, ej) {
+  const { series: n, min, max } = plan;
+  const u = ej.unidad;
+  const corporal = ej.tipo === 'corporal';
+  const llenar = (reps) => Array.from({ length: n }, () => reps);
+  const ultimas = previas.map((e) => resumir(e, u)).filter(Boolean);
+
+  if (!ultimas.length) {
+    return {
+      tipo: 'inicio', peso: null, reps: llenar(min), nota: null,
+      motivo: `Primera vez. Elige un peso con el que saques unas ${min} reps con buena técnica.`,
+    };
+  }
+
+  const ult = ultimas[0];
+  const hechas = ult.reps.length;
+  const pedidas = previas.find((e) => efectivas(e).length).plan.series;
+  const peorSerie = Math.min(...ult.reps);
+  // Si la vez pasada fue en la otra unidad, el peso convertido se ajusta a uno que se pueda cargar.
+  const pasada = efectivas(previas.find((e) => efectivas(e).length));
+  const otraUnidad = ult.peso > 0 && pasada.some((s) => s.unidad !== u);
+  const cargable = (w, modo) => (otraUnidad ? redondear(Math.max(1, Math[modo](w / ej.paso + (modo === 'floor' ? 1e-9 : 0))) * ej.paso) : w);
+
+  // 1. Todas las series llegaron al tope: sube. Si fue sin margen, primero se repite una vez.
+  const penult = ultimas[1];
+  if (hechas >= pedidas && peorSerie >= max) {
+    const objetivo = objetivoRIR(plan);
+    const conRIR = !sinRIR(ult.rir);
+    const yaRepetido = penult && penult.peso === ult.peso && penult.reps.length >= pedidas && Math.min(...penult.reps) >= max;
+    if (conRIR && ult.rir < objetivo.minimo && !yaRepetido) {
+      return {
+        tipo: 'repite', peso: cargable(ult.peso, 'round'), reps: llenar(max), nota: null,
+        motivo: `Llegaste a ${max} reps en todas las series con ${fmt(ult.peso)} ${u}, pero al límite. Repítelo una vez; si vuelves a llegar, subes.`,
+      };
+    }
+    const s = siguientePeso(ult.peso, peorSerie, min, ej.paso, corporal, conRIR ? { rir: ult.rir, meta: objetivo.meta } : null);
+    s.peso = cargable(s.peso, 'floor');
+    const rm = unRM(ult.peso, peorSerie);
+    return {
+      tipo: 'sube', peso: s.peso, reps: llenar(min), antes: ult.peso,
+      motivo: `Llegaste a ${max} reps en todas las series con ${fmt(ult.peso)} ${u}.`
+        + (conRIR && !corporal ? ` Con ${fmt(s.peso)} vuelves a unas ${min} reps${s.conReserva ? `, con ${objetivo.meta} en reserva` : ''}.` : rm && !corporal ? ` Tu máximo estimado es ${fmt(rm, 0)} ${u}: con ${fmt(s.peso)} vuelves a unas ${min} reps.` : ` Sube y vuelve a ${min} reps.`),
+      nota: s.justo ? null
+        : `El salto más chico es de ${fmt((s.peso / ult.peso - 1) * 100, 0)} %, que es mucho. Si no sacas ${min} reps, quédate en ${fmt(ult.peso)} ${u} hasta llegar a ${s.repsAntes}.`,
+    };
+  }
+
+  // 2. Dos sesiones seguidas por debajo del mínimo con el mismo peso: baja.
+  if (!corporal && ult.peso > 0 && quedoCorto(ult, min) && penult && penult.peso === ult.peso && quedoCorto(penult, min)) {
+    return {
+      tipo: 'baja', peso: cargable(pesoMenor(ult.peso, Math.round(promedio(ult.reps)), min, ej.paso), 'floor'), reps: llenar(min), antes: ult.peso,
+      motivo: `Dos sesiones seguidas por debajo de ${min} reps con ${fmt(ult.peso)} ${u}. Baja un poco y vuelve a subir.`,
+      nota: null,
+    };
+  }
+
+  // 3. Mismo peso, una repetición más por serie.
+  const metas = Array.from({ length: n }, (_, i) => {
+    const r = ult.reps[i] ?? ult.reps[ult.reps.length - 1];
+    return Math.min(max, Math.max(min, r + 1));
+  });
+  let motivo = `Mismo peso, una rep más por serie. Al llegar a ${max} en todas, subes.`;
+  if (quedoCorto(ult, min)) motivo = `Quedaste abajo de ${min} reps, normal al subir de peso. Repite ${fmt(ult.peso)} ${u}.`;
+  else if (peorSerie >= max) motivo = `Llegaste a ${max}, pero solo en ${hechas} de ${pedidas} series con ${fmt(ult.peso)} ${u}. Complétalas para subir.`;
+
+  const peso = cargable(ult.peso, 'round');
+  if (otraUnidad) {
+    const s = pasada.reduce((m, x) => (aKg(x.peso, x.unidad) > aKg(m.peso, m.unidad) ? x : m));
+    motivo = `La vez pasada: ${fmt(s.peso)} ${s.unidad}, que son ${fmt(ult.peso)} ${u}. Lo más cercano que puedes cargar es ${fmt(peso)} ${u}.`;
+  }
+
+  // Aviso de estancamiento: tres sesiones con el mismo peso y sin sumar reps.
+  let nota = null;
+  const tres = ultimas.slice(0, 3);
+  if (tres.length === 3 && tres.every((r) => r.peso === ult.peso) && Math.max(sumar(tres[0].reps), sumar(tres[1].reps)) <= sumar(tres[2].reps)) {
+    const pasos = Math.max(1, Math.round((ult.peso * 0.1) / ej.paso));
+    const alivio = redondear(ult.peso - pasos * ej.paso);
+    const rirs = tres.map((r) => r.series.map((s) => s.rir).filter((x) => !sinRIR(x)));
+    if (rirs.every((x) => x.length) && promedio(rirs.map(promedio)) >= 3) {
+      nota = 'Llevas 3 sesiones sin sumar reps y te quedaban 3 o más. Acércate más al límite antes de cambiar otra cosa.';
+    } else nota = 'Llevas 3 sesiones sin sumar reps. Descansa más entre series'
+      + (alivio > 0 ? ` o baja a ${fmt(alivio)} ${u} una semana y vuelve a subir.` : '.');
+  }
+  return { tipo: 'repite', peso, reps: metas, motivo, nota };
+}
+
+const sumar = (xs) => xs.reduce((a, b) => a + b, 0);
+
+// ---------- Comparar dos sesiones del mismo ejercicio ----------
+
+// dir: 'sube' | 'igual' | 'baja' | 'nuevo'
+export function comparar(antes, ahora, unidad) {
+  if (!ahora) return null;
+  if (!antes) return { dir: 'nuevo', texto: 'Primera vez' };
+  const dPeso = redondear(ahora.peso - antes.peso);
+  const dReps = ahora.totalReps - antes.totalReps;
+  const dSeries = ahora.series.length - antes.series.length;
+  const signo = (n) => (n > 0 ? '+' : '−') + fmt(Math.abs(n));
+  const partes = [];
+  if (dPeso) partes.push(`${signo(dPeso)} ${unidad}`);
+  if (dSeries) partes.push(`${signo(dSeries)} ${Math.abs(dSeries) === 1 ? 'serie' : 'series'}`);
+  if (dReps) partes.push(`${signo(dReps)} ${Math.abs(dReps) === 1 ? 'rep' : 'reps'}`);
+  const manda = dPeso || dReps;
+  // Con el mismo peso, ¿costó distinto? Solo se comparan series que tengan RIR en ambos días.
+  const cambios = dPeso ? [] : ahora.series
+    .map((s, i) => [antes.series[i], s])
+    .filter(([a, b]) => a && a.peso === b.peso && !sinRIR(a.rir) && !sinRIR(b.rir))
+    .map(([a, b]) => b.rir - a.rir);
+  const dRIR = cambios.length ? promedio(cambios) : 0;
+  const esfuerzo = dRIR >= CAMBIO_RIR ? 'más fácil' : dRIR <= -CAMBIO_RIR ? 'costó más' : null;
+  if (esfuerzo) partes.push(partes.length ? esfuerzo : `Mismo peso y reps, ${esfuerzo}`);
+  return {
+    dir: manda > 0 ? 'sube' : manda < 0 ? 'baja' : 'igual',
+    texto: partes.length ? partes.join(', ') : 'Igual',
+    dPeso, dReps,
+  };
+}
+
+// ---------- Gimnasios ----------
+
+// Solo estos tres con barra (y el peso corporal) comparten historial entre
+// gimnasios. Todo lo demás es otro ejercicio, con su historial, en cada uno.
+const PESO_LIBRE = ['press banca', 'press banca plano', 'sentadilla', 'peso muerto'];
+export const esLibre = (e) => e.tipo === 'corporal' || (e.tipo === 'barra' && PESO_LIBRE.includes(e.nombre.trim().toLowerCase()));
+export const gimnasiosActivos = (estado) => estado.gimnasios.filter((g) => !g.borrado);
+export const gimnasioDe = (estado, sesion) => sesion.gimnasio ?? estado.gimnasios[0].id;
+
+// Qué ejercicio toca en ese gimnasio. null = ahí no se hace.
+export function resolver(estado, item, gym) {
+  if (item.por && gym in item.por) return item.por[gym];
+  const base = estado.ejercicios[item.exId];
+  if (!base.gimnasio || base.gimnasio === gym) return item.exId;
+  // La misma máquina conserva un solo historial por gimnasio, sin importar desde cuál se agregó.
+  const raiz = item.exId.split('@')[0];
+  return estado.ejercicios[raiz]?.gimnasio === gym ? raiz : `${raiz}@${gym}`;
+}
+
+// Crea la versión de cada máquina que falte en cada gimnasio. Se puede repetir sin efecto.
+export function completar(estado) {
+  for (const e of Object.values(estado.ejercicios)) {
+    if (e.gimnasio) continue; // ya es de un gimnasio
+    // La marca se queda aunque después le cambies el nombre.
+    if (esLibre(e) || (e.libre && e.tipo === 'barra')) e.libre = true;
+    else { delete e.libre; delete e.medidas; e.gimnasio = estado.gimnasio; }
+  }
+  for (const item of RUTINAS.flatMap((r) => estado.rutinas[r])) {
+    for (const g of gimnasiosActivos(estado)) {
+      const id = resolver(estado, item, g.id);
+      if (id && !estado.ejercicios[id]) estado.ejercicios[id] = { ...estado.ejercicios[item.exId], ...medidaDe(estado, item.exId, g.id), id, gimnasio: g.id };
+    }
+  }
+  return estado;
+}
+
+// Unidad y salto de peso de un ejercicio en ese gimnasio.
+const medidaDe = (estado, exId, gym) => {
+  const e = estado.ejercicios[exId];
+  if (e.medidas?.[gym]) return e.medidas[gym];
+  const unidad = estado.gimnasios.find((g) => g.id === gym)?.unidad ?? e.unidad;
+  return { unidad, paso: unidad === e.unidad ? e.paso : TIPOS[e.tipo].paso[unidad] };
+};
+
+// El ejercicio tal como se usa en ese gimnasio: los compartidos pueden ir en kg en uno y en lb en otro.
+export function ejercicioEn(estado, exId, gym) {
+  const e = estado.ejercicios[exId];
+  return e && !e.gimnasio ? { ...e, ...medidaDe(estado, exId, gym) } : e;
+}
+
+export function ponerMedida(estado, exId, gym, { unidad, paso }) {
+  const e = estado.ejercicios[exId];
+  if (e.gimnasio) Object.assign(e, { unidad, paso });
+  else e.medidas = { ...e.medidas, [gym]: { unidad, paso } };
+}
+
+// Pone todo el gimnasio en una unidad. Lo ya registrado conserva la suya.
+export function ponerUnidadGimnasio(estado, gym, unidad) {
+  estado.gimnasios.find((g) => g.id === gym).unidad = unidad;
+  for (const e of Object.values(estado.ejercicios)) {
+    if (e.gimnasio === gym && e.unidad !== unidad) Object.assign(e, { unidad, paso: TIPOS[e.tipo].paso[unidad] });
+    if (e.medidas) delete e.medidas[gym];
+  }
+}
+
+// Convierte un peso y lo deja en un número que se pueda cargar (60 kg → 130 lb, no 132.3).
+export function convertirCargable(peso, de, a, paso) {
+  return de === a || !(peso > 0) ? peso : redondear(Math.max(1, Math.round(convertir(peso, de, a) / paso)) * paso);
+}
+
+// Cambia el ejercicio de un lugar de la rutina solo en ese gimnasio.
+export function ponerEnGimnasio(estado, item, gym, exId) {
+  item.por = { ...item.por, [gym]: exId };
+}
+
+// Lo que hay en cada gimnasio: gimnasios[].hay[ejercicio] es true (sí), false (no) o falta (sin revisar).
+export const hayEn = (estado, gym, exId) => estado.gimnasios.find((g) => g.id === gym)?.hay?.[exId];
+export function marcarHay(estado, gym, exId, si) {
+  const g = estado.gimnasios.find((x) => x.id === gym);
+  g.hay = { ...g.hay, [exId]: si };
+}
+
+// No hay esa máquina: se usa otra (o null = nada) en todas las rutinas de ese gimnasio, y en el
+// entrenamiento en curso si aún no tiene series. Donde la nueva ya estaba, no se repite: devuelve esas rutinas.
+export function cambiarMaquina(estado, gym, de, a) {
+  marcarHay(estado, gym, de, false);
+  if (a) marcarHay(estado, gym, a, true);
+  const repetida = [];
+  for (const r of RUTINAS) {
+    for (const item of estado.rutinas[r]) {
+      if (resolver(estado, item, gym) !== de) continue;
+      const ya = a && estado.rutinas[r].some((x) => resolver(estado, x, gym) === a);
+      if (ya) repetida.push(r);
+      ponerEnGimnasio(estado, item, gym, ya ? null : a);
+    }
+  }
+  const activa = estado.activa;
+  if (activa && gimnasioDe(estado, activa) === gym) {
+    const ya = activa.entradas.some((e) => e.exId === a);
+    activa.entradas = activa.entradas
+      .map((e) => (e.exId === de && !e.series.length ? { ...e, exId: ya ? null : a } : e))
+      .filter((e) => e.exId);
+  }
+  return repetida;
+}
+
+// Máquinas que hay en el gimnasio y no salen en ninguna rutina de ahí.
+export function otrasMaquinas(estado, gym) {
+  const usadas = new Set(RUTINAS.flatMap((r) => estado.rutinas[r]).map((it) => resolver(estado, it, gym)));
+  const hay = estado.gimnasios.find((g) => g.id === gym)?.hay ?? {};
+  return Object.keys(hay).filter((id) => hay[id] && estado.ejercicios[id] && !usadas.has(id));
+}
+
+// ---------- Historial ----------
+
+const porFecha = (a, b) => (a.inicio < b.inicio ? -1 : a.inicio > b.inicio ? 1 : 0);
+export const sesionesDe = (estado, rutina) => estado.sesiones.filter((s) => !rutina || s.rutina === rutina).sort(porFecha);
+
+export function historial(estado, exId) {
+  const filas = [];
+  for (const sesion of sesionesDe(estado)) {
+    for (const entrada of sesion.entradas) {
+      if (entrada.exId === exId && efectivas(entrada).length) filas.push({ sesion, entrada });
+    }
+  }
+  return filas;
+}
+
+// Lo que se hizo antes, de lo más nuevo a lo más viejo. Se compara A con A; si
+// el ejercicio nunca se ha hecho en esa rutina, se usa cualquier otra.
+export function previas(estado, rutina, exId, antesDe = null) {
+  const todas = historial(estado, exId).filter((f) => !antesDe || f.sesion.inicio < antesDe).reverse();
+  const mismas = todas.filter((f) => f.sesion.rutina === rutina);
+  return mismas.length ? mismas : todas;
+}
+
+// ---------- PRs ----------
+
+// Repasa todo en orden cronológico, así que si corriges o borras una serie los
+// PRs se recalculan solos. La primera sesión del ejercicio es punto de partida.
+export function calcularPRs(estado, exId) {
+  const filas = historial(estado, exId);
+  if (estado.activa) {
+    for (const entrada of estado.activa.entradas) {
+      if (entrada.exId === exId && efectivas(entrada).length) filas.push({ sesion: estado.activa, entrada });
+    }
+  }
+  const porSerie = new Map();
+  const vistas = [];
+  let mejorPeso = null;
+  let mejorRM = null;
+  const base = filas[0]?.sesion.id;
+  // En peso corporal solo se conoce el lastre, así que no hay 1RM que estimar.
+  const conRM = estado.ejercicios[exId]?.tipo !== 'corporal';
+
+  for (const { sesion, entrada } of filas) {
+    for (const s of efectivas(entrada)) {
+      const kg = aKg(s.peso, s.unidad);
+      const rm = conRM && s.reps <= MAX_REPS_1RM ? unRM(kg, s.reps) : null;
+      const dato = { serie: s, kg, rm, fecha: sesion.inicio };
+      if (sesion.id !== base) {
+        const tipos = [];
+        const mismoPeso = vistas.filter((v) => Math.abs(v.kg - kg) < MISMO_PESO);
+        const igualOMas = vistas.filter((v) => v.kg > kg - MISMO_PESO);
+        if (kg > mejorPeso.kg + MISMO_PESO) tipos.push('peso');
+        if (mismoPeso.length && igualOMas.every((v) => v.serie.reps < s.reps)) tipos.push('reps');
+        if (rm && mejorRM && rm > mejorRM.rm + MISMO_PESO) tipos.push('rm');
+        if (tipos.length) porSerie.set(s.id, tipos);
+      }
+      vistas.push(dato);
+      if (!mejorPeso || kg > mejorPeso.kg + MISMO_PESO || (Math.abs(kg - mejorPeso.kg) < MISMO_PESO && s.reps > mejorPeso.serie.reps)) mejorPeso = dato;
+      if (rm && (!mejorRM || rm > mejorRM.rm)) mejorRM = dato;
+    }
+  }
+  const mejorReps = vistas.reduce((m, v) => (!m || v.serie.reps > m.serie.reps ? v : m), null);
+  return { porSerie, mejorPeso, mejorRM, mejorReps };
+}
+
+export const NOMBRE_PR = { peso: 'Peso máximo', reps: 'Más reps con ese peso', rm: 'Máximo estimado' };
+
+// ---------- Fechas ----------
+
+const DIA = 86400000;
+function lunes(iso) {
+  const d = new Date(iso);
+  const utc = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  return utc - ((d.getDay() + 6) % 7) * DIA;
+}
+
+// Semana 1 = la semana (de lunes a domingo) del primer entrenamiento.
+export function numeroSemana(estado, iso) {
+  const primera = sesionesDe(estado)[0]?.inicio ?? iso;
+  return Math.round((lunes(iso) - lunes(primera)) / (7 * DIA)) + 1;
+}
+
+export const mismaSemana = (a, b) => lunes(a) === lunes(b);
+
+export function siguienteRutina(estado) {
+  const ultima = sesionesDe(estado).at(-1)?.rutina;
+  const desde = ultima ? RUTINAS.indexOf(ultima) + 1 : 0;
+  const orden = RUTINAS.map((_, i) => RUTINAS[(desde + i) % RUTINAS.length]);
+  return orden.find((r) => estado.rutinas[r].length) ?? 'A';
+}
+
+// ---------- Textos, exportar y restaurar ----------
+
+export const fmt = (n, dec = 2) => redondear(n, dec).toLocaleString('es-MX', { maximumFractionDigits: dec });
+
+export function aCSV(estado) {
+  const filas = [['fecha', 'semana', 'rutina', 'orden', 'ejercicio', 'serie', 'tipo', 'peso', 'unidad', 'reps', 'maximo_estimado', 'pr', 'gimnasio', 'equipo', 'rir', 'rpe']];
+  const prs = new Map();
+  for (const sesion of sesionesDe(estado)) {
+    sesion.entradas.forEach((e, i) => {
+      if (!prs.has(e.exId)) prs.set(e.exId, calcularPRs(estado, e.exId).porSerie);
+      e.series.forEach((s, j) => {
+        const rm = s.cal || estado.ejercicios[e.exId]?.tipo === 'corporal' ? null : unRM(s.peso, s.reps);
+        const d = new Date(sesion.inicio);
+        const fecha = [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((x) => String(x).padStart(2, '0')).join('-');
+        filas.push([
+          fecha, numeroSemana(estado, sesion.inicio), sesion.rutina, i + 1, estado.ejercicios[e.exId]?.nombre ?? '',
+          j + 1, s.cal ? 'calentamiento' : 'efectiva', s.peso, s.unidad, s.reps,
+          rm === null ? '' : redondear(rm, 1), (prs.get(e.exId).get(s.id) ?? []).map((t) => NOMBRE_PR[t]).join(' + '),
+          estado.gimnasios.find((g) => g.id === gimnasioDe(estado, sesion))?.nombre ?? '', estado.ejercicios[e.exId]?.tipo ?? '',
+          s.rir ?? '', sinRIR(s.rir) ? '' : 10 - s.rir,
+        ]);
+      });
+    });
+  }
+  const celda = (v) => (/[",\n]/.test(String(v)) ? `"${String(v).replaceAll('"', '""')}"` : String(v));
+  return filas.map((f) => f.map(celda).join(',')).join('\r\n');
+}
+
+export const estadoVacio = () => ({
+  v: 1, gimnasios: [{ id: 'g1', nombre: 'Mi gimnasio' }], gimnasio: 'g1', ejercicios: {}, rutinas: { A: [], B: [], C: [] }, sesiones: [], activa: null,
+  respaldo: { fecha: null, sesiones: 0 },
+});
+
+// Revisa una copia antes de aceptarla; si algo no cuadra, lanza un error claro.
+export function validar(datos) {
+  const mal = (que) => { throw new Error(`Este archivo no es una copia válida de Una Más: ${que}.`); };
+  const esObjeto = (x) => x && typeof x === 'object' && !Array.isArray(x);
+  if (!esObjeto(datos) || datos.v !== 1) mal('no reconozco el formato');
+  if (!esObjeto(datos.ejercicios)) mal('faltan los ejercicios');
+  for (const [id, e] of Object.entries(datos.ejercicios)) {
+    if (e?.id !== id || typeof e.nombre !== 'string' || !(e.paso > 0) || !['kg', 'lb'].includes(e.unidad)
+      || Object.values(e.medidas ?? {}).some((m) => !(m?.paso > 0) || !['kg', 'lb'].includes(m.unidad))) mal('hay un ejercicio dañado');
+  }
+  if (datos.gimnasios !== undefined) { // las copias viejas no lo traen
+    if (!Array.isArray(datos.gimnasios) || !datos.gimnasios.every((g) => g?.id && typeof g.nombre === 'string' && [undefined, 'kg', 'lb'].includes(g.unidad) && (g.hay === undefined || esObjeto(g.hay)))) mal('hay un gimnasio dañado');
+    if (!datos.gimnasios.some((g) => g.id === datos.gimnasio && !g.borrado)) mal('falta el gimnasio elegido');
+  }
+  const plan = (p) => Number.isInteger(p?.series) && p.series > 0 && Number.isInteger(p.min) && Number.isInteger(p.max) && p.min > 0 && p.min < p.max;
+  for (const r of RUTINAS) {
+    if (!Array.isArray(datos.rutinas?.[r])) mal(`falta la rutina ${r}`);
+    for (const it of datos.rutinas[r]) {
+      if (!datos.ejercicios[it?.exId] || !plan(it) || Object.values(it.por ?? {}).some((id) => id !== null && !datos.ejercicios[id])) mal(`la rutina ${r} está dañada`);
+    }
+  }
+  const sesion = (s) => {
+    if (!esObjeto(s) || !s.id || !RUTINAS.includes(s.rutina) || Number.isNaN(Date.parse(s.inicio)) || !Array.isArray(s.entradas)) mal('hay un entrenamiento dañado');
+    for (const e of s.entradas) {
+      if (!datos.ejercicios[e?.exId] || !plan(e.plan) || !Array.isArray(e.series)) mal('hay un entrenamiento dañado');
+      for (const x of e.series) {
+        if (!x?.id || !Number.isFinite(x.peso) || x.peso < 0 || !Number.isInteger(x.reps) || x.reps < 1 || !['kg', 'lb'].includes(x.unidad)
+          || !(sinRIR(x.rir) || (Number.isInteger(x.rir) && x.rir >= 0 && x.rir <= RIR_MAX))) mal('hay una serie dañada');
+      }
+    }
+  };
+  if (!Array.isArray(datos.sesiones)) mal('faltan los entrenamientos');
+  datos.sesiones.forEach(sesion);
+  if (datos.activa) sesion(datos.activa);
+  return completar({ ...estadoVacio(), ...datos, respaldo: datos.respaldo ?? { fecha: null, sesiones: 0 } });
+}

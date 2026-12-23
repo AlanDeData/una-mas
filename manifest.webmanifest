@@ -1,0 +1,16 @@
+{
+  "name": "Una Más",
+  "short_name": "Una Más",
+  "description": "Registro de entrenamientos y sobrecarga progresiva",
+  "lang": "es-MX",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#E6EAEE",
+  "theme_color": "#E6EAEE",
+  "icons": [
+    { "src": "iconos/icono-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "iconos/icono-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "iconos/icono-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
