@@ -8,6 +8,7 @@ import {
   hayEn, marcarHay, cambiarMaquina, otrasMaquinas, volumenSemana, volumenPlan,
   aMarca, cargaDe, pesoEn, resumirEn, enKg, discosPorLado, marcaDe, ponerMarca, proponer,
   mismaMaquina, equivalencia, sugerir, compararEntre,
+  llegoAlTope, fueLigera,
 } from '../logica.js';
 import { conRutinaInicial, alternativasDe, CATALOGO, MUSCULOS, trabajoDe } from '../catalogo.js';
 
@@ -35,7 +36,7 @@ test('ejemplo: 60 kg de 5 a 8 reps y luego sube y vuelve a 5', () => {
     semanas.push(entrada(60, [hago, hago, hago]));
     const r = reco(estadoCon(...semanas));
     assert.equal(r.peso, peso);
-    assert.deepEqual(r.reps, [meta, meta, meta]);
+    assert.deepEqual(r.reps, r.tipo === 'sube' ? [5, 5, 5] : [meta, meta - 1, meta - 1]);
   }
   semanas.push(entrada(65, [5, 5, 5]));
   const r = reco(estadoCon(...semanas));
@@ -43,8 +44,8 @@ test('ejemplo: 60 kg de 5 a 8 reps y luego sube y vuelve a 5', () => {
 });
 
 test('no sube si falta una serie o una se quedó corta', () => {
-  assert.equal(reco(estadoCon(entrada(60, [8, 8, 7]))).tipo, 'repite');
-  assert.deepEqual(reco(estadoCon(entrada(60, [8, 7, 6]))).reps, [8, 8, 7]);
+  assert.equal(reco(estadoCon(entrada(60, [8, 8, 6]))).tipo, 'repite');
+  assert.deepEqual(reco(estadoCon(entrada(60, [8, 7, 6]))).reps, [8, 7, 7]);
   const dos = reco(estadoCon(entrada(60, [8, 8])));
   assert.equal(dos.tipo, 'repite');
   assert.match(dos.motivo, /2 de 3 series/);
@@ -85,7 +86,7 @@ test('baja solo tras dos sesiones cortas con el mismo peso', () => {
 
 test('avisa estancamiento a las 3 sesiones sin sumar', () => {
   assert.equal(reco(estadoCon(entrada(60, [6, 6, 6]), entrada(60, [6, 6, 6]))).nota, null);
-  assert.match(reco(estadoCon(entrada(60, [6, 6, 6]), entrada(60, [6, 6, 6]), entrada(60, [6, 6, 6]))).nota, /3 sesiones/);
+  assert.match(reco(estadoCon(entrada(60, [6, 6, 6]), entrada(60, [6, 6, 6]), entrada(60, [6, 6, 6]))).motivo, /3 sesiones/);
   assert.equal(reco(estadoCon(entrada(60, [6, 6, 6]), entrada(60, [6, 6, 6]), entrada(60, [7, 6, 6]))).nota, null);
   assert.equal(reco(estadoCon(entrada(60, [5, 5, 5]), entrada(60, [6, 6, 6]), entrada(60, [7, 5]))).nota, null);
 });
@@ -375,7 +376,7 @@ test('RIR 0 al tope: repite una vez y a la segunda sube', () => {
 test('a medio rango el RIR no cambia las metas', () => {
   for (const rirs of [[], [3, 2, 0]]) {
     const r = reco(estadoCon(conRIR(60, [8, 7, 6], rirs)));
-    assert.deepEqual([r.tipo, r.peso, r.reps], ['repite', 60, [8, 8, 7]]);
+    assert.deepEqual([r.tipo, r.peso, r.reps], ['repite', 60, [8, 7, 7]]);
   }
 });
 
@@ -398,8 +399,8 @@ test('el RIR no crea PRs ni mueve el máximo estimado', () => {
 test('estancado con 3 o más en reserva: pide acercarse al límite', () => {
   const tres = (rir) => reco(estadoCon(...[1, 2, 3].map(() => conRIR(60, [6, 6, 6], [_, _, rir])))).nota;
   assert.match(tres(3), /Acércate más al límite/);
-  assert.match(tres(1), /Descansa más/);
-  assert.match(tres(_), /Descansa más/);
+  assert.equal(tres(1), null); // ahí toca la sesión ligera
+  assert.equal(tres(_), null);
 });
 
 test('RIR 0 se guarda y exporta como 0; las copias aceptan solo vacío o 0 a 5', () => {
@@ -563,7 +564,7 @@ test('primera vez en otro gimnasio: parte de la última sesión, no de cero ni d
   const e = visitas(['g1', 80, [8, 8, 8]]);
   ponerMarca(e, 'hack-squat', { peso: 60, reps: 6, fecha: FECHA });
   const r = enG2(e);
-  assert.deepEqual([r.tipo, r.peso, r.reps, r.otro.sabida, r.otro.gimnasio], ['traduce', 175, [9, 9, 9], false, 'Smart']);
+  assert.deepEqual([r.tipo, r.peso, r.reps, r.otro.sabida, r.otro.gimnasio], ['traduce', 175, [9, 8, 8], false, 'Smart']);
   assert.equal(enG1(e).otro, undefined); // en el mismo gimnasio todo sigue igual
   assert.deepEqual([enG1(e).peso, enG1(e).reps[0]], [80, 9]);
 });
@@ -575,7 +576,7 @@ test('aprende la equivalencia y traduce el avance en los dos sentidos', () => {
   assert.ok(Math.abs(f * equivalencia(e, 'hack-squat@g2', 'hack-squat') - 1) < 1e-9);
   assert.deepEqual([enG2(e).tipo, enG2(e).peso], ['repite', 160]); // lo último fue ahí: manda su historial
   const r = enG1(e);
-  assert.deepEqual([r.tipo, r.peso, r.reps, r.otro.sabida], ['traduce', 80, [9, 9, 9], true]);
+  assert.deepEqual([r.tipo, r.peso, r.reps, r.otro.sabida], ['traduce', 80, [9, 8, 8], true]);
   const sube = visitas(['g1', 80, [8, 8, 8]], ['g2', 160, [8, 8, 8]], ['g1', 80, [10, 10, 10]]);
   const alla = enG1(sube); const aqui = enG2(sube);
   assert.equal(alla.tipo, 'sube');
@@ -630,4 +631,84 @@ test('los récords siguen separados por gimnasio', () => {
   const e = visitas(['g1', 80, [8]], ['g2', 300, [8]]);
   assert.equal(calcularPRs(e, 'hack-squat').mejorPeso.serie.peso, 80);
   assert.equal(calcularPRs(e, 'hack-squat').porSerie.size, 0);
+});
+
+// ---------- Progresión simplificada (versión 13) ----------
+
+const P46 = { series: 3, min: 4, max: 6 };
+const hoy46 = (...reps) => reco(estadoCon(...reps.map(([peso, r]) => entrada(peso, r, P46))), P46);
+
+test('sube con la primera serie al tope y las demás a una rep o menos', () => {
+  const r = hoy46([60, [6, 5, 5]]);
+  assert.deepEqual([r.tipo, r.peso, r.reps, r.nota], ['sube', 62.5, [4, 4, 4], null]);
+  assert.equal(hoy46([60, [6, 5, 4]]).tipo, 'repite');
+  assert.equal(hoy46([60, [5, 6, 6]]).tipo, 'repite');
+  assert.equal(hoy46([60, [6, 5]]).tipo, 'repite'); // faltó una serie
+  assert.equal(llegoAlTope([12, 11, 11], 3, 12), true);
+});
+
+test('si el salto es grande, espera a que lleguen todas', () => {
+  const placas = { ...BANCA, tipo: 'maquina', paso: 5 }; const plan = { series: 3, min: 8, max: 12 };
+  const casi = reco(estadoCon(entrada(20, [12, 11, 11], plan)), plan, placas);
+  assert.deepEqual([casi.tipo, casi.peso, casi.reps], ['repite', 20, [12, 12, 11]]);
+  assert.match(casi.motivo, /salto grande/);
+  assert.equal(reco(estadoCon(entrada(20, [12, 12, 12], plan)), plan, placas).tipo, 'sube');
+});
+
+test('subir antes nunca deja a la peor serie debajo del rango', () => {
+  for (const [min, max] of [[4, 6], [5, 8], [6, 10], [8, 12]]) for (const paso of [2, 2.5, 5]) for (let peso = 10; peso <= 150; peso += paso) {
+    const plan = { series: 3, min, max };
+    const r = reco(estadoCon(entrada(peso, [max, max - 1, max - 1], plan)), plan, { ...BANCA, paso });
+    if (r.tipo === 'sube') assert.ok((unRM(peso, max - 1) / r.peso - 1) * 30 >= min - 0.5, `${peso} ${min}-${max}`);
+    else assert.equal(r.peso, peso);
+  }
+});
+
+test('la meta es una rep más en total, en la serie más floja', () => {
+  assert.deepEqual(hoy46([60, [4, 4, 4]]).reps, [5, 4, 4]);
+  assert.deepEqual(hoy46([60, [5, 4, 4]]).reps, [5, 5, 4]);
+  assert.deepEqual(hoy46([60, [6, 5, 4]]).reps, [6, 5, 5]);
+  assert.deepEqual(hoy46([62.5, [4, 4, 3]]).reps, [4, 4, 4]);
+});
+
+test('sesión ligera: baja una vez, vuelve al peso y no se repite', () => {
+  const tres = [[60, [5, 5, 4]], [60, [5, 5, 4]], [60, [5, 5, 4]]];
+  const baja = hoy46(...tres);
+  assert.deepEqual([baja.tipo, baja.peso, baja.reps], ['alivio', 55, [5, 5, 4]]);
+  const vuelve = hoy46(...tres, [55, [5, 5, 4]]);
+  assert.deepEqual([vuelve.tipo, vuelve.peso, vuelve.reps], ['vuelve', 60, [5, 5, 5]]);
+  // Aunque en la ligera se llegue al tope, se vuelve al peso de antes.
+  assert.deepEqual([hoy46(...tres, [55, [6, 6, 6]]).tipo, hoy46(...tres, [55, [6, 6, 6]]).peso], ['vuelve', 60]);
+  assert.deepEqual([hoy46(...tres, [55, [5, 5, 4]], [60, [5, 5, 4]]).tipo], ['repite']);
+  assert.equal(hoy46(...tres, [60, [5, 5, 5]]).tipo, 'repite'); // si no le hizo caso y avanzó, sigue normal
+  assert.equal(hoy46([60, [3, 3, 3]], [60, [3, 3, 3]], [60, [3, 3, 3]], [55, [4, 4, 4]]).tipo, 'repite'); // bajar por quedar corto sí es nuevo punto de partida
+});
+
+test('sesión ligera: se reconoce en el historial y no ensucia la equivalencia entre gimnasios', () => {
+  const e = visitas(['g1', 80, [8, 8, 8]], ['g1', 80, [8, 8, 8]], ['g1', 80, [8, 8, 8]], ['g1', 72.5, [8, 8, 8]], ['g2', 160, [8, 8, 8]]);
+  assert.deepEqual(e.sesiones.map((s) => fueLigera(e, s, s.entradas[0])), [false, false, false, true, false]);
+  assert.ok(Math.abs(equivalencia(e, 'hack-squat', 'hack-squat@g2') - (160 * 0.45359237) / 80) < 0.002);
+  const enOtro = visitas(['g1', 80, [8, 8, 8]], ['g1', 80, [8, 8, 8]], ['g1', 80, [8, 8, 8]]);
+  assert.equal(enG2(enOtro).peso, 175); // al cambiar de gimnasio no se traduce la ligera
+});
+
+test('la rutina cargada pasa los tres pesados a 4–6 una sola vez y conserva las series', () => {
+  const rangos = (e) => ['A', 'C'].flatMap((r) => e.rutinas[r].slice(0, 2)).map((x) => [x.exId, x.series, x.min, x.max]);
+  const nuevos = [['press-banca', 3, 4, 6], ['remo-en-barra-t', 3, 5, 8], ['sentadilla', 4, 4, 6], ['peso-muerto', 4, 4, 6]];
+  const e = conRutinaInicial(estadoVacio());
+  assert.deepEqual(rangos(e), nuevos);
+  for (const x of Object.values(e.rutinas).flat()) if (x.max === 6) Object.assign(x, { min: 5, max: 8 });
+  e.versionRutina = 2;
+  e.rutinas.C[5].exId = 'pullover'; e.ejercicios.pullover = { ...e.ejercicios['extension-de-triceps'], id: 'pullover' };
+  assert.deepEqual(rangos(conRutinaInicial(e)), nuevos);
+  assert.equal(e.rutinas.C[5].exId, 'pullover'); // los cambios de la versión 2 no se repiten
+  Object.assign(e.rutinas.A[0], { min: 5, max: 8 }); // si Alan lo regresa, se respeta
+  assert.equal(conRutinaInicial(e).rutinas.A[0].max, 8);
+});
+
+test('una copia con el ciclo de fuerza de prueba se abre con el plan de la rutina', () => {
+  const e = estadoCon(entrada(70, [6, 6, 6, 6], { series: 4, min: 6, max: 6, ciclo: { id: 'c', base: { ...PLAN } } }));
+  e.ejercicios.banca.ciclo = { id: 'c', rm: 100, semana: 1, n: 1 };
+  const v = validar(JSON.parse(JSON.stringify(e)));
+  assert.deepEqual([v.ejercicios.banca.ciclo, v.sesiones[0].entradas[0].plan], [undefined, PLAN]);
 });
