@@ -73,6 +73,85 @@ export function resumir(entrada, unidad) {
   };
 }
 
+// ---------- La marca va en kg; cada gimnasio la traduce a lo que se puede cargar ----------
+
+// Los ejercicios compartidos entre gimnasios (los que no tienen gimnasio propio) se miden
+// siempre en kg, en pasos de 2.5. Un peso en libras cuenta como la marca en kg más cercana:
+// así 60 kg y 135 lb (barra + 45 por lado) son el mismo peso y se comparan solo por reps.
+const REJILLA = 2.5;
+const DISCOS = { kg: [20, 15, 10, 5, 2.5, 1.25], lb: [45, 35, 25, 10, 5, 2.5] };
+export const compartido = (ej) => !ej.gimnasio;
+
+export const aMarca = (peso, unidad) => (unidad === 'kg' || !(peso > 0) ? peso
+  : Math.max(REJILLA, Math.round((peso * KG_POR_LB) / REJILLA) * REJILLA));
+
+// Al revés: cuánto cargar para esos kg. Si dos cargas cuentan igual (130 y 135 lb), la más pesada.
+export function cargaDe(kg, unidad, paso) {
+  if (unidad === 'kg' || !(kg > 0)) return kg;
+  const w = redondear(Math.floor((kg + REJILLA / 2) / KG_POR_LB / paso - 1e-9) * paso);
+  return w > 0 && aMarca(w, 'lb') === kg ? w : convertirCargable(kg, 'kg', 'lb', paso);
+}
+
+// El peso de una serie, visto en la unidad de ese ejercicio en ese gimnasio.
+export function pesoEn(s, ej) {
+  if (s.unidad === ej.unidad) return s.peso;
+  if (!compartido(ej)) return convertir(s.peso, s.unidad, ej.unidad);
+  return ej.unidad === 'kg' ? aMarca(s.peso, s.unidad) : cargaDe(s.peso, ej.unidad, ej.paso);
+}
+export const entradaEn = (entrada, ej) => ({ ...entrada, series: entrada.series.map((s) => ({ ...s, peso: pesoEn(s, ej), unidad: ej.unidad })) });
+export const resumirEn = (entrada, ej) => resumir(entradaEn(entrada, ej), ej.unidad);
+
+// El mismo ejercicio medido como marca: en kg si es compartido; si no, tal cual (cada máquina en lo suyo).
+export const enKg = (ej) => (!compartido(ej) || ej.unidad === 'kg' ? ej : { ...ej, unidad: 'kg', paso: Math.max(REJILLA, ej.paso / 2) });
+
+// Discos por lado con la barra incluida en el total. null = pesa menos que la barra.
+export function discosPorLado(total, unidad) {
+  const barra = TIPOS.barra.inicio[unidad];
+  if (total < barra) return null;
+  let falta = (total - barra) / 2;
+  const discos = [];
+  for (const d of DISCOS[unidad]) while (falta >= d - 1e-9) { discos.push(d); falta = redondear(falta - d, 3); }
+  return { barra, discos, falta };
+}
+
+// Marca inicial: { peso (kg), reps, fecha }. Una por ejercicio, en el original, para todos los gimnasios.
+const original = (estado, exId) => estado.ejercicios[exId.split('@')[0]] ?? estado.ejercicios[exId];
+export const marcaDe = (estado, exId) => original(estado, exId)?.marca ?? null;
+export function ponerMarca(estado, exId, marca) {
+  const e = original(estado, exId);
+  if (marca) e.marca = marca; else delete e.marca;
+}
+
+// Primera sesión a partir de la marca: superarla por una rep en la primera serie.
+function desdeMarca(marca, plan, ej) {
+  const { series, min, max } = plan;
+  const corporal = ej.tipo === 'corporal';
+  const peso = convertirCargable(marca.peso, 'kg', ej.unidad, ej.paso);
+  const base = `Tu marca: ${fmt(marca.peso)} kg × ${marca.reps}.`;
+  const reps = Array.from({ length: series }, () => min);
+  if (marca.reps > max) {
+    const s = siguientePeso(peso, marca.reps, min, ej.paso, corporal);
+    return { tipo: 'sube', peso: s.peso, antes: peso, reps, nota: null, motivo: `${base} Pasa de ${max} reps: sube y busca ${min}.` };
+  }
+  if (marca.reps < min && !corporal && peso > 0) {
+    return { tipo: 'baja', peso: pesoMenor(peso, marca.reps, min, ej.paso), antes: peso, reps, nota: null, motivo: `${base} Son menos de ${min} reps: empieza más ligero y súbela desde ahí.` };
+  }
+  const igual = Math.max(min, marca.reps);
+  return { tipo: 'repite', peso, reps: reps.map((_, i) => (i ? igual : Math.min(max, Math.max(min, marca.reps + 1)))), nota: null,
+    motivo: `${base} Mismo peso${marca.reps < max ? ', una rep más en la primera serie' : `: llega a ${max} en todas las series`}.` };
+}
+
+// Lo que toca hoy en ese gimnasio. peso: lo que se carga ahí; marca: lo mismo en kg (solo compartidos).
+export function proponer(estado, exId, plan, gym, entradas) {
+  const ej = ejercicioEn(estado, exId, gym);
+  const base = enKg(ej);
+  const marca = marcaDe(estado, exId);
+  const r = marca && !entradas.some((e) => efectivas(e).length) ? desdeMarca(marca, plan, base)
+    : recomendar(compartido(ej) ? entradas.map((e) => entradaEn(e, base)) : entradas, plan, base);
+  if (!compartido(ej) || r.peso === null) return r;
+  return { ...r, marca: r.peso, marcaAntes: r.antes, peso: cargaDe(r.peso, ej.unidad, ej.paso) };
+}
+
 // ---------- Doble progresión: primero reps, luego peso ----------
 
 // Cuánto cargar al llegar al tope del rango: el peso con el que, según tu 1RM
@@ -251,7 +330,10 @@ export function completar(estado) {
   for (const item of RUTINAS.flatMap((r) => estado.rutinas[r])) {
     for (const g of gimnasiosActivos(estado)) {
       const id = resolver(estado, item, g.id);
-      if (id && !estado.ejercicios[id]) estado.ejercicios[id] = { ...estado.ejercicios[item.exId], ...medidaDe(estado, item.exId, g.id), id, gimnasio: g.id };
+      if (id && !estado.ejercicios[id]) {
+        estado.ejercicios[id] = { ...estado.ejercicios[item.exId], ...medidaDe(estado, item.exId, g.id), id, gimnasio: g.id };
+        delete estado.ejercicios[id].marca; // vive en el original
+      }
     }
   }
   return estado;
@@ -372,13 +454,23 @@ export function calcularPRs(estado, exId) {
   const vistas = [];
   let mejorPeso = null;
   let mejorRM = null;
-  const base = filas[0]?.sesion.id;
   // En peso corporal solo se conoce el lastre, así que no hay 1RM que estimar.
-  const conRM = estado.ejercicios[exId]?.tipo !== 'corporal';
+  const ej = estado.ejercicios[exId];
+  const conRM = ej?.tipo !== 'corporal';
+  const comun = Boolean(ej) && compartido(ej);
+  // Con marca inicial, el punto de partida es ella: superarla ya es PR. Cada máquina es distinta y no la usa.
+  const marca = comun ? marcaDe(estado, exId) : null;
+  const base = marca ? null : filas[0]?.sesion.id;
+  if (marca) {
+    const rm = conRM && marca.reps <= MAX_REPS_1RM ? unRM(marca.peso, marca.reps) : null;
+    mejorPeso = { serie: { peso: marca.peso, unidad: 'kg', reps: marca.reps }, kg: marca.peso, rm, fecha: marca.fecha };
+    if (rm) mejorRM = mejorPeso;
+    vistas.push(mejorPeso);
+  }
 
   for (const { sesion, entrada } of filas) {
     for (const s of efectivas(entrada)) {
-      const kg = aKg(s.peso, s.unidad);
+      const kg = comun ? aMarca(s.peso, s.unidad) : aKg(s.peso, s.unidad);
       const rm = conRM && s.reps <= MAX_REPS_1RM ? unRM(kg, s.reps) : null;
       const dato = { serie: s, kg, rm, fecha: sesion.inicio };
       if (sesion.id !== base) {
@@ -495,6 +587,7 @@ export function validar(datos) {
   if (!esObjeto(datos.ejercicios)) mal('faltan los ejercicios');
   for (const [id, e] of Object.entries(datos.ejercicios)) {
     if (e?.id !== id || typeof e.nombre !== 'string' || !(e.paso > 0) || !['kg', 'lb'].includes(e.unidad)
+      || (e.marca !== undefined && !(Number.isFinite(e.marca?.peso) && e.marca.peso >= 0 && Number.isInteger(e.marca.reps) && e.marca.reps > 0 && !Number.isNaN(Date.parse(e.marca.fecha))))
       || Object.values(e.medidas ?? {}).some((m) => !(m?.paso > 0) || !['kg', 'lb'].includes(m.unidad))) mal('hay un ejercicio dañado');
   }
   if (datos.gimnasios !== undefined) { // las copias viejas no lo traen

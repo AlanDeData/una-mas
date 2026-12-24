@@ -1,7 +1,7 @@
 // Guarda la app en el teléfono para que abra sin internet.
 // Al publicar un cambio hay que subir el número de VERSION: así el teléfono
 // descarga todo de nuevo. Los entrenamientos no se tocan (viven en localStorage).
-const VERSION = 'una-mas-10';
+const VERSION = 'una-mas-11';
 const ARCHIVOS = [
   './', 'index.html', 'estilos.css', 'app.js', 'logica.js', 'catalogo.js',
   'manifest.webmanifest', 'iconos/icono-180.png', 'iconos/icono-192.png', 'iconos/icono-512.png',
