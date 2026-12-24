@@ -5,9 +5,9 @@ import {
   unRM, siguientePeso, recomendar, resumir, comparar, calcularPRs, previas,
   numeroSemana, siguienteRutina, aCSV, validar, estadoVacio, convertir,
   resolver, completar, ponerEnGimnasio, ejercicioEn, ponerMedida, ponerUnidadGimnasio, convertirCargable,
-  hayEn, marcarHay, cambiarMaquina, otrasMaquinas,
+  hayEn, marcarHay, cambiarMaquina, otrasMaquinas, volumenSemana, volumenPlan,
 } from '../logica.js';
-import { conRutinaInicial, alternativasDe, CATALOGO } from '../catalogo.js';
+import { conRutinaInicial, alternativasDe, CATALOGO, MUSCULOS, trabajoDe } from '../catalogo.js';
 
 const BANCA = { id: 'banca', nombre: 'Press banca', tipo: 'barra', unidad: 'kg', paso: 2.5, libre: true };
 const PLAN = { series: 3, min: 5, max: 8 };
@@ -407,4 +407,41 @@ test('RIR 0 se guarda y exporta como 0; las copias aceptan solo vacío o 0 a 5',
   const con = (rir) => { const c = JSON.parse(JSON.stringify(e)); c.sesiones[0].entradas[0].series[0].rir = rir; return () => validar(c); };
   assert.doesNotThrow(con(null));
   for (const malo of [-1, 6, 1.5, '2', true]) assert.throws(con(malo), /serie dañada/);
+});
+
+test('todo el catálogo tiene músculo y los nombres existen en la lista', () => {
+  for (const c of CATALOGO) {
+    const t = trabajoDe(c);
+    assert.ok(t, c.nombre);
+    for (const m of [...t.directos, ...t.indirectos]) assert.ok(MUSCULOS.includes(m), m);
+  }
+});
+
+test('volumen de la rutina: 1 por directa y ½ por indirecta', () => {
+  const { musculos: m, sinMusculo } = volumenPlan(conRutinaInicial(estadoVacio()), 'g1', trabajoDe);
+  assert.deepEqual(sinMusculo, []);
+  assert.deepEqual([m.Pecho.directos, m.Espalda.directos, m['Cuádriceps'].directos, m.Femoral.directos, m['Hombro lateral'].directos], [13, 16, 13, 7, 7]);
+  assert.deepEqual(m['Tríceps'], { directos: 4, indirectos: 10, total: 9 });
+  assert.deepEqual(m['Bíceps'], { directos: 0, indirectos: 16, total: 8 });
+  assert.equal(m.Pantorrilla, undefined);
+});
+
+test('volumen de la semana: solo series efectivas de esa semana', () => {
+  const primera = entrada(60, [8, 8, 7]);
+  primera.series.unshift(serie(20, 10, { cal: true }));
+  const e = estadoCon(primera, entrada(60, [8, 8]));
+  assert.equal(volumenSemana(e, 1, trabajoDe).musculos.Pecho.total, 3);
+  assert.deepEqual(volumenSemana(e, 2, trabajoDe).musculos['Tríceps'], { directos: 0, indirectos: 2, total: 1 });
+  assert.deepEqual(volumenSemana(e, 3, trabajoDe).musculos, {});
+});
+
+test('volumen: lo que no se hace en un gimnasio no suma, y un ejercicio propio pide músculo', () => {
+  const e = estadoCon(entrada(60, [8]));
+  e.rutinas.A[0].por = { g1: null };
+  assert.deepEqual(volumenPlan(e, 'g1', trabajoDe).musculos, {});
+  e.ejercicios.banca.nombre = 'Mi press raro';
+  assert.deepEqual(volumenSemana(e, 1, trabajoDe).sinMusculo, ['banca']);
+  e.ejercicios.banca.musculo = 'Pecho';
+  assert.equal(volumenSemana(e, 1, trabajoDe).musculos.Pecho.total, 1);
+  assert.equal(validar(JSON.parse(JSON.stringify(e))).ejercicios.banca.musculo, 'Pecho');
 });
