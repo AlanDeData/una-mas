@@ -6,6 +6,7 @@ import {
   numeroSemana, siguienteRutina, aCSV, validar, estadoVacio, convertir,
   resolver, completar, ponerEnGimnasio, ejercicioEn, ponerMedida, ponerUnidadGimnasio, convertirCargable,
   hayEn, marcarHay, cambiarMaquina, otrasMaquinas, volumenSemana, volumenPlan,
+  aMarca, cargaDe, pesoEn, resumirEn, enKg, discosPorLado, marcaDe, ponerMarca, proponer,
 } from '../logica.js';
 import { conRutinaInicial, alternativasDe, CATALOGO, MUSCULOS, trabajoDe } from '../catalogo.js';
 
@@ -444,4 +445,94 @@ test('volumen: lo que no se hace en un gimnasio no suma, y un ejercicio propio p
   e.ejercicios.banca.musculo = 'Pecho';
   assert.equal(volumenSemana(e, 1, trabajoDe).musculos.Pecho.total, 1);
   assert.equal(validar(JSON.parse(JSON.stringify(e))).ejercicios.banca.musculo, 'Pecho');
+});
+
+// ---------- Marca en kg ----------
+
+const FECHA = '2027-01-01T18:00:00.000Z';
+const conLibras = (...semanas) => {
+  const e = estadoCon(...semanas);
+  e.gimnasios.push({ id: 'g2', nombre: 'Dos', unidad: 'lb' });
+  return completar(e);
+};
+const toca = (e, gym) => proponer(e, 'banca', PLAN, gym, previas(e, 'A', 'banca').map((f) => f.entrada));
+
+test('cada marca en kg tiene su carga en libras y regresa a la misma marca', () => {
+  for (let kg = 2.5; kg <= 300; kg += 2.5) {
+    const lb = cargaDe(kg, 'lb', 5);
+    assert.equal(lb % 5, 0);
+    assert.equal(aMarca(lb, 'lb'), kg);
+    assert.ok(Math.abs(lb * 0.45359237 - kg) <= 1.25, `${kg} kg → ${lb} lb`);
+    assert.ok(kg === 2.5 || cargaDe(kg, 'lb', 5) > cargaDe(kg - 2.5, 'lb', 5));
+  }
+  assert.deepEqual([20, 60, 62.5, 100].map((k) => cargaDe(k, 'lb', 5)), [45, 135, 140, 220]);
+  assert.deepEqual([cargaDe(60, 'kg', 2.5), cargaDe(0, 'lb', 5), aMarca(0, 'lb'), aMarca(61, 'kg')], [60, 0, 0, 61]);
+});
+
+test('discos por lado cuentan la barra', () => {
+  assert.deepEqual(discosPorLado(60, 'kg'), { barra: 20, discos: [20], falta: 0 });
+  assert.deepEqual(discosPorLado(135, 'lb'), { barra: 45, discos: [45], falta: 0 });
+  assert.deepEqual(discosPorLado(62.5, 'kg').discos, [20, 1.25]);
+  assert.deepEqual(discosPorLado(140, 'lb').discos, [45, 2.5]);
+  assert.deepEqual(discosPorLado(20, 'kg').discos, []);
+  assert.equal(discosPorLado(61, 'kg').falta, 0.5);
+  assert.equal(discosPorLado(15, 'kg'), null);
+});
+
+test('la primera sesión sale de la marca, en kg o en libras según el gimnasio', () => {
+  const e = conLibras();
+  assert.equal(toca(e, 'g2').tipo, 'inicio');
+  ponerMarca(e, 'banca', { peso: 60, reps: 5, fecha: FECHA });
+  const kg = toca(e, 'g1'); const lb = toca(e, 'g2');
+  assert.deepEqual([kg.peso, kg.marca, kg.reps], [60, 60, [6, 5, 5]]);
+  assert.deepEqual([lb.peso, lb.marca, lb.reps], [135, 60, [6, 5, 5]]);
+  ponerMarca(e, 'banca', { peso: 60, reps: 10, fecha: FECHA });
+  assert.deepEqual([toca(e, 'g2').tipo, toca(e, 'g2').marca > 60], ['sube', true]);
+  ponerMarca(e, 'banca', { peso: 100, reps: 2, fecha: FECHA });
+  assert.deepEqual([toca(e, 'g1').tipo, toca(e, 'g1').peso < 100], ['baja', true]);
+});
+
+test('cambiar de gimnasio no mueve la marca: 60 kg y 135 lb se comparan por reps', () => {
+  const enLb = { exId: 'banca', plan: PLAN, series: [6, 6, 6].map((r) => serie(135, r, { unidad: 'lb' })) };
+  const e = conLibras(entrada(60, [5, 5, 5]), enLb);
+  const kg = enKg(ejercicioEn(e, 'banca', 'g2'));
+  const c = comparar(resumirEn(e.sesiones[0].entradas[0], kg), resumirEn(enLb, kg), 'kg');
+  assert.deepEqual([c.dir, c.dPeso, c.dReps], ['sube', 0, 3]);
+  const r = toca(e, 'g1');
+  assert.deepEqual([r.peso, r.reps[0]], [60, 7]);
+  assert.ok([...calcularPRs(e, 'banca').porSerie.values()].every((x) => !x.includes('peso')));
+  enLb.series.forEach((s) => { s.reps = 8; });
+  assert.deepEqual([toca(e, 'g2').marca, toca(e, 'g2').peso], [65, 145]);
+  assert.equal(pesoEn(serie(130, 5, { unidad: 'lb' }), ejercicioEn(e, 'banca', 'g2')), 130); // lo cargado no se altera
+});
+
+test('superar la marca inicial es PR; igualarla no', () => {
+  const e = conLibras(entrada(60, [6, 5]));
+  assert.equal(calcularPRs(e, 'banca').porSerie.size, 0);
+  ponerMarca(e, 'banca', { peso: 60, reps: 5, fecha: FECHA });
+  const { porSerie, mejorPeso } = calcularPRs(e, 'banca');
+  assert.deepEqual([...porSerie.keys()], [e.sesiones[0].entradas[0].series[0].id]);
+  assert.equal(mejorPeso.serie.reps, 6);
+});
+
+test('la marca de una máquina sirve de inicio en cada gimnasio, con historial aparte', () => {
+  const e = conRutinaInicial(estadoVacio());
+  ponerMarca(e, 'hack-squat', { peso: 60, reps: 6, fecha: FECHA });
+  e.gimnasios.push({ id: 'g2', nombre: 'Dos', unidad: 'lb' });
+  completar(e);
+  assert.equal(e.ejercicios['hack-squat@g2'].marca, undefined);
+  assert.equal(marcaDe(e, 'hack-squat@g2').peso, 60);
+  const plan = { series: 3, min: 6, max: 10 };
+  assert.deepEqual([proponer(e, 'hack-squat@g2', plan, 'g2', []).peso, proponer(e, 'hack-squat@g2', plan, 'g2', []).reps[0]], [130, 7]);
+});
+
+test('la marca viaja en la copia y una dañada se rechaza', () => {
+  const e = conLibras();
+  ponerMarca(e, 'banca', { peso: 60, reps: 5, fecha: FECHA });
+  const copia = JSON.parse(JSON.stringify(e));
+  assert.deepEqual(marcaDe(validar(copia), 'banca'), { peso: 60, reps: 5, fecha: FECHA });
+  copia.ejercicios.banca.marca.reps = 0;
+  assert.throws(() => validar(copia), /ejercicio dañado/);
+  ponerMarca(e, 'banca', null);
+  assert.equal(marcaDe(e, 'banca'), null);
 });
