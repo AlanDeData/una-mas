@@ -7,6 +7,7 @@ import {
   resolver, completar, ponerEnGimnasio, ejercicioEn, ponerMedida, ponerUnidadGimnasio, convertirCargable,
   hayEn, marcarHay, cambiarMaquina, otrasMaquinas, volumenSemana, volumenPlan,
   aMarca, cargaDe, pesoEn, resumirEn, enKg, discosPorLado, marcaDe, ponerMarca, proponer,
+  mismaMaquina, equivalencia, sugerir, compararEntre,
 } from '../logica.js';
 import { conRutinaInicial, alternativasDe, CATALOGO, MUSCULOS, trabajoDe } from '../catalogo.js';
 
@@ -535,4 +536,98 @@ test('la marca viaja en la copia y una dañada se rechaza', () => {
   assert.throws(() => validar(copia), /ejercicio dañado/);
   ponerMarca(e, 'banca', null);
   assert.equal(marcaDe(e, 'banca'), null);
+});
+
+// ---------- La misma máquina en otro gimnasio ----------
+
+const HACK = { series: 3, min: 6, max: 10 };
+// Cada visita: [gimnasio, peso, reps]. g1 va en kg y g2 en lb; una por semana, todas de la rutina B.
+function visitas(...vs) {
+  const e = conRutinaInicial(estadoVacio());
+  e.gimnasios[0].nombre = 'Smart';
+  e.gimnasios.push({ id: 'g2', nombre: 'Dos', unidad: 'lb' });
+  completar(e);
+  vs.forEach(([gym, peso, reps, base = 'hack-squat'], i) => {
+    const inicio = new Date(2027, 0, 4 + 7 * i, 18).toISOString();
+    e.sesiones.push({ id: `v${i}`, rutina: 'B', gimnasio: gym, inicio, fin: inicio, entradas: [{
+      exId: gym === 'g1' ? base : `${base}@g2`, plan: HACK, series: reps.map((r) => serie(peso, r, { unidad: gym === 'g1' ? 'kg' : 'lb' })),
+    }] });
+  });
+  return e;
+}
+const enG1 = (e, base = 'hack-squat') => sugerir(e, 'B', base, HACK, 'g1').reco;
+const enG2 = (e, base = 'hack-squat') => sugerir(e, 'B', `${base}@g2`, HACK, 'g2').reco;
+const fila = (e, i) => ({ sesion: e.sesiones[i], entrada: e.sesiones[i].entradas[0] });
+
+test('primera vez en otro gimnasio: parte de la última sesión, no de cero ni de la marca', () => {
+  const e = visitas(['g1', 80, [8, 8, 8]]);
+  ponerMarca(e, 'hack-squat', { peso: 60, reps: 6, fecha: FECHA });
+  const r = enG2(e);
+  assert.deepEqual([r.tipo, r.peso, r.reps, r.otro.sabida, r.otro.gimnasio], ['traduce', 175, [9, 9, 9], false, 'Smart']);
+  assert.equal(enG1(e).otro, undefined); // en el mismo gimnasio todo sigue igual
+  assert.deepEqual([enG1(e).peso, enG1(e).reps[0]], [80, 9]);
+});
+
+test('aprende la equivalencia y traduce el avance en los dos sentidos', () => {
+  const e = visitas(['g1', 80, [8, 8, 8]], ['g2', 160, [8, 8, 8]]);
+  const f = equivalencia(e, 'hack-squat', 'hack-squat@g2');
+  assert.ok(Math.abs(f - (160 * 0.45359237) / 80) < 0.002);
+  assert.ok(Math.abs(f * equivalencia(e, 'hack-squat@g2', 'hack-squat') - 1) < 1e-9);
+  assert.deepEqual([enG2(e).tipo, enG2(e).peso], ['repite', 160]); // lo último fue ahí: manda su historial
+  const r = enG1(e);
+  assert.deepEqual([r.tipo, r.peso, r.reps, r.otro.sabida], ['traduce', 80, [9, 9, 9], true]);
+  const sube = visitas(['g1', 80, [8, 8, 8]], ['g2', 160, [8, 8, 8]], ['g1', 80, [10, 10, 10]]);
+  const alla = enG1(sube); const aqui = enG2(sube);
+  assert.equal(alla.tipo, 'sube');
+  assert.ok(aqui.peso > 160 && aqui.peso <= 180, `${aqui.peso}`);
+});
+
+test('corregir una serie corrige la equivalencia', () => {
+  const e = visitas(['g1', 80, [8, 8, 8]], ['g2', 160, [8, 8, 8]]);
+  const antes = equivalencia(e, 'hack-squat', 'hack-squat@g2');
+  e.sesiones[1].entradas[0].series.forEach((s) => { s.peso = 200; });
+  assert.ok(equivalencia(e, 'hack-squat', 'hack-squat@g2') > antes);
+});
+
+test('lo propuesto siempre se puede cargar y cae en el rango', () => {
+  for (let peso = 5; peso <= 200; peso += 2.5) {
+    for (const reps of [6, 8, 10]) {
+      for (const base of ['hack-squat', 'sentadilla-bulgara', 'aperturas-en-maquina']) {
+        const e = visitas(['g1', peso, [reps, reps, reps], base]);
+        const r = enG2(e, base); const { paso } = e.ejercicios[`${base}@g2`];
+        assert.ok(r.peso > 0 && Math.abs(r.peso / paso - Math.round(r.peso / paso)) < 1e-9, `${base} ${peso}`);
+        assert.ok(r.reps.every((x) => Number.isInteger(x) && x >= 6 && x <= 10));
+      }
+    }
+  }
+});
+
+test('las mancuernas pesan igual en todos lados', () => {
+  const e = visitas(['g1', 20, [8, 8, 8], 'sentadilla-bulgara'], ['g2', 30, [8, 8, 8], 'sentadilla-bulgara']);
+  assert.equal(equivalencia(e, 'sentadilla-bulgara', 'sentadilla-bulgara@g2'), 1);
+});
+
+test('solo es la misma máquina con el mismo nombre u origen y equipo comparable', () => {
+  const e = visitas();
+  assert.ok(mismaMaquina(e, 'hack-squat', 'hack-squat@g2'));
+  assert.ok(!mismaMaquina(e, 'hack-squat', 'curl-femoral@g2'));
+  e.ejercicios['hack-squat@g2'].tipo = 'maquina';
+  assert.ok(!mismaMaquina(e, 'hack-squat', 'hack-squat@g2'));
+  e.ejercicios.nueva = { ...e.ejercicios['hack-squat'], id: 'nueva', gimnasio: 'g2' };
+  assert.ok(mismaMaquina(e, 'hack-squat', 'nueva'));
+});
+
+test('comparar entre gimnasios: la primera vez es punto de partida y luego va en porcentaje', () => {
+  const e = visitas(['g1', 80, [8, 8, 8]], ['g2', 160, [8, 8, 8]], ['g1', 85, [8, 8, 8]], ['g2', 160, [8, 8, 8]]);
+  assert.deepEqual([compararEntre(e, fila(e, 0), fila(e, 1)).texto], ['Punto de partida']);
+  const c = compararEntre(e, fila(e, 1), fila(e, 2));
+  assert.equal(c.dir, 'sube');
+  assert.ok(Math.abs(c.pct - 6.25) < 0.3, `${c.pct}`);
+  assert.equal(compararEntre(e, fila(e, 2), fila(e, 3)).dir, 'baja');
+});
+
+test('los récords siguen separados por gimnasio', () => {
+  const e = visitas(['g1', 80, [8]], ['g2', 300, [8]]);
+  assert.equal(calcularPRs(e, 'hack-squat').mejorPeso.serie.peso, 80);
+  assert.equal(calcularPRs(e, 'hack-squat').porSerie.size, 0);
 });
