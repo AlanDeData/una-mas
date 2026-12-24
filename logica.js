@@ -1,4 +1,4 @@
-// Una Más · cálculos. Aquí no hay nada de pantalla: solo funciones que reciben
+// Overload · cálculos. Aquí no hay nada de pantalla: solo funciones que reciben
 // datos y devuelven resultados, para poder probarlas con `node --test pruebas/`.
 
 export const RUTINAS = ['A', 'B', 'C'];
@@ -425,6 +425,35 @@ export function siguienteRutina(estado) {
   return orden.find((r) => estado.rutinas[r].length) ?? 'A';
 }
 
+// ---------- Volumen: series por músculo a la semana ----------
+
+// Suma 1 por serie directa y ½ por indirecta. `trabajoDe` dice qué músculos mueve cada ejercicio.
+function sumarVolumen(estado, lista, trabajoDe) {
+  const musculos = {};
+  const sinMusculo = new Set();
+  for (const { exId, series } of lista) {
+    if (!series) continue;
+    const t = trabajoDe(estado.ejercicios[exId]);
+    if (!t) { sinMusculo.add(exId); continue; }
+    for (const [tipo, nombres] of Object.entries(t)) {
+      for (const m of nombres) (musculos[m] ??= { directos: 0, indirectos: 0 })[tipo] += series;
+    }
+  }
+  for (const m of Object.values(musculos)) m.total = m.directos + m.indirectos / 2;
+  return { musculos, sinMusculo: [...sinMusculo] };
+}
+
+// Lo hecho en esa semana. Los calentamientos no cuentan.
+export const volumenSemana = (estado, semana, trabajoDe) => sumarVolumen(estado, sesionesDe(estado)
+  .filter((s) => numeroSemana(estado, s.inicio) === semana)
+  .flatMap((s) => s.entradas.map((e) => ({ exId: e.exId, series: efectivas(e).length }))), trabajoDe);
+
+// Lo que suman A, B y C en ese gimnasio si se hacen una vez cada una.
+export const volumenPlan = (estado, gym, trabajoDe) => sumarVolumen(estado, RUTINAS
+  .flatMap((r) => estado.rutinas[r])
+  .map((it) => ({ exId: resolver(estado, it, gym), series: it.series }))
+  .filter((x) => x.exId), trabajoDe);
+
 // ---------- Textos, exportar y restaurar ----------
 
 export const fmt = (n, dec = 2) => redondear(n, dec).toLocaleString('es-MX', { maximumFractionDigits: dec });
@@ -460,7 +489,7 @@ export const estadoVacio = () => ({
 
 // Revisa una copia antes de aceptarla; si algo no cuadra, lanza un error claro.
 export function validar(datos) {
-  const mal = (que) => { throw new Error(`Este archivo no es una copia válida de Una Más: ${que}.`); };
+  const mal = (que) => { throw new Error(`Este archivo no es una copia válida de Overload: ${que}.`); };
   const esObjeto = (x) => x && typeof x === 'object' && !Array.isArray(x);
   if (!esObjeto(datos) || datos.v !== 1) mal('no reconozco el formato');
   if (!esObjeto(datos.ejercicios)) mal('faltan los ejercicios');

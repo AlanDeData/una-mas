@@ -56,6 +56,33 @@ const LISTA = [
 
 export const CATALOGO = LISTA.map(([nombre, tipo, min, max]) => ({ nombre, tipo, min, max }));
 
+// Qué músculo trabaja cada ejercicio: [directos, indirectos, ejercicios]. Una serie
+// cuenta 1 para los directos y ½ para los indirectos. El reparto es criterio práctico.
+export const MUSCULOS = ['Pecho', 'Espalda', 'Cuádriceps', 'Femoral', 'Glúteo', 'Hombro lateral', 'Hombro frontal', 'Hombro posterior', 'Bíceps', 'Tríceps', 'Pantorrilla', 'Abdomen'];
+const TRABAJO = [
+  [['Pecho'], ['Tríceps', 'Hombro frontal'], ['Press banca', 'Press inclinado', 'Press inclinado en máquina', 'Press banca con mancuernas', 'Press inclinado con mancuernas', 'Press de pecho en máquina', 'Fondos con lastre']],
+  [['Pecho'], [], ['Aperturas en máquina', 'Aperturas en polea']],
+  [['Hombro frontal'], ['Tríceps', 'Hombro lateral'], ['Press militar', 'Press militar en máquina', 'Press de hombro con mancuernas']],
+  [['Hombro lateral'], [], ['Elevaciones laterales', 'Elevaciones laterales en máquina', 'Elevaciones con mancuerna']],
+  [['Hombro posterior'], [], ['Pájaros', 'Face pull']],
+  [['Espalda'], ['Bíceps'], ['Dominadas', 'Jalón al pecho']],
+  [['Espalda'], ['Bíceps', 'Hombro posterior'], ['Remo con barra', 'Remo con mancuerna', 'Remo en polea', 'Remo en máquina', 'Remo cerrado', 'Remo Gironda', 'Remo en barra T']],
+  [['Espalda'], [], ['Pullover', 'Encogimientos']],
+  [['Cuádriceps'], ['Glúteo'], ['Sentadilla', 'Sentadilla frontal', 'Sentadilla búlgara', 'Prensa de pierna', 'Hack squat', 'Sentadilla pendular', 'Desplantes']],
+  [['Cuádriceps'], [], ['Extensión de pierna']],
+  [['Femoral'], [], ['Curl femoral']],
+  [['Femoral', 'Glúteo'], ['Espalda'], ['Peso muerto', 'Peso muerto rumano']],
+  [['Glúteo'], ['Femoral'], ['Hip thrust', 'Hip thrust en máquina']],
+  [['Pantorrilla'], [], ['Pantorrilla de pie']],
+  [['Bíceps'], [], ['Curl con barra', 'Curl con mancuernas', 'Curl martillo']],
+  [['Tríceps'], [], ['Extensión de tríceps', 'Press francés']],
+  [['Abdomen'], [], ['Crunch en polea']],
+];
+const clave = (t) => t.trim().toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+const POR_NOMBRE = new Map(TRABAJO.flatMap(([directos, indirectos, nombres]) => nombres.map((n) => [clave(n), { directos, indirectos }])));
+// null = no se sabe: es un ejercicio propio y falta elegir su músculo.
+export const trabajoDe = (ej) => (MUSCULOS.includes(ej.musculo) ? { directos: [ej.musculo], indirectos: [] } : POR_NOMBRE.get(clave(ej.nombre)) ?? null);
+
 // Qué ofrecer cuando un gimnasio no tiene una máquina: las del mismo grupo, en este orden.
 const ALTERNATIVAS = [
   ['Hack squat', 'Sentadilla pendular', 'Prensa de pierna', 'Sentadilla búlgara', 'Sentadilla'],

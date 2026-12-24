@@ -1,15 +1,15 @@
-// Una Más · pantallas. Los cálculos están en logica.js.
+// Overload · pantallas. Los cálculos están en logica.js.
 import {
   RUTINAS, NOMBRE_PR, efectivas, resumir, recomendar, comparar, siguientePeso, unRM, convertir,
   sesionesDe, historial, previas, calcularPRs, numeroSemana, mismaSemana, siguienteRutina,
   ejercicioEn, ponerMedida, ponerUnidadGimnasio, convertirCargable, esLibre, gimnasiosActivos, gimnasioDe, resolver, completar, ponerEnGimnasio,
   hayEn, marcarHay, cambiarMaquina, otrasMaquinas,
-  RIR_MAX, sinRIR, rpeTxt, objetivoRIR,
+  RIR_MAX, sinRIR, rpeTxt, objetivoRIR, volumenSemana, volumenPlan,
   fmt, redondear, aCSV, estadoVacio, validar,
 } from './logica.js';
-import { alternativasDe, CATALOGO, TIPOS, conRutinaInicial } from './catalogo.js';
+import { alternativasDe, CATALOGO, MUSCULOS, TIPOS, conRutinaInicial, trabajoDe } from './catalogo.js';
 
-const CLAVE = 'una-mas:v1';
+const CLAVE = 'una-mas:v1'; // nombre anterior de la app: no cambiar, ahí viven los entrenamientos
 const CADA_CUANTO_RESPALDAR = 5;
 const $ = (id) => document.getElementById(id);
 const nuevoId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -124,6 +124,7 @@ function recoDe(rutina, exId, plan, gym, antesDe = null) {
 
 let vista = { n: 'hoy' };
 function ir(nueva) {
+  abiertos.clear();
   vista = nueva;
   pintar();
   scrollTo(0, 0);
@@ -156,7 +157,7 @@ const volver = (texto, destino) => h('div', {}, h('button', { class: 'enlace', o
 function pantallaHoy() {
   const hechas = estado.sesiones.filter((s) => mismaSemana(s.inicio, ahora())).map((s) => s.rutina);
   const cabeza = h('div', { class: 'fila' },
-    h('div', { class: 'crece' }, h('h1', {}, 'Una Más'), h('p', { class: 'chico' }, `Semana ${numeroSemana(estado, ahora())}, ${fechaLarga(ahora())}`)),
+    h('div', { class: 'crece' }, h('h1', {}, 'Overload'), h('p', { class: 'chico' }, `Semana ${numeroSemana(estado, ahora())}, ${fechaLarga(ahora())}`)),
     h('div', { class: 'semana', role: 'img', 'aria-label': `Esta semana: ${hechas.length ? hechas.join(', ') : 'ninguna rutina todavía'}` },
       RUTINAS.map((r) => h('span', { class: hechas.includes(r) ? 'hecha' : '' }, r))));
 
@@ -171,17 +172,24 @@ function pantallaHoy() {
   const elegida = vista.rutina ?? siguienteRutina(estado);
   const gym = estado.gimnasio;
   const items = estado.rutinas[elegida].map((it) => ({ ...it, exId: resolver(estado, it, gym) })).filter((it) => it.exId);
-  const sinRevisar = items.filter((it) => !hayEn(estado, gym, it.exId)).length;
   const pendientes = estado.sesiones.length - estado.respaldo.sesiones;
   return { cuerpo: [
     cabeza,
     h('div', { class: 'fila al-pie' }, selectorGym(), h('button', { class: 'boton fondo-suelto', onclick: () => ir({ n: 'gimnasio', id: gym, atras: { n: 'hoy', rutina: elegida } }) }, 'Máquinas')),
-    sinRevisar > 0 && h('p', { class: 'chico' }, `${sinRevisar === 1 ? 'Falta 1 ejercicio' : `Faltan ${sinRevisar} ejercicios`} por revisar aquí. Márcalos en Máquinas o conforme entrenas.`),
+    !estado.sesiones.length && h('section', { class: 'placa' }, h('h2', {}, 'Cómo funciona'), h('ol', { class: 'pasos' },
+      h('li', {}, 'Elige tu gimnasio y toca Empezar.'),
+      h('li', {}, 'Guarda cada serie con su peso y sus reps.'),
+      h('li', {}, 'La próxima vez, la app te dice cuánto cargar.'))),
     h('div', { class: 'segmentos letras', role: 'group', 'aria-label': 'Rutina de hoy' }, RUTINAS.map((r) => h('button', {
       'aria-pressed': String(r === elegida), 'aria-label': `Rutina ${r}`, onclick: () => ir({ n: 'hoy', rutina: r }),
     }, r))),
     items.length
       ? [
+        h('section', { class: 'placa pila portada' },
+          h('div', {}, h('p', { class: 'chico' }, elegida === siguienteRutina(estado) ? 'Hoy te toca' : 'Elegiste'),
+            h('h2', { class: 'titular' }, `Rutina ${elegida}`),
+            h('p', { class: 'chico' }, `${items.length} ejercicios, ${items.reduce((t, it) => t + it.series, 0)} series`)),
+          h('button', { class: 'boton primario ancho', onclick: () => empezar(elegida) }, 'Empezar')),
         h('ol', { class: 'lista' }, items.map((it, i) => {
           const ej = ejDe(it.exId, gym);
           const { reco } = recoDe(elegida, it.exId, it, gym);
@@ -190,7 +198,6 @@ function pantallaHoy() {
             h('div', { class: 'crece' }, h('strong', {}, ej.nombre), h('span', { class: 'chico' }, [`${planTxt(it)} reps`, descansoTxt(it)].filter(Boolean).join('. '))),
             cargaReco(reco, ej)));
         })),
-        h('button', { class: 'boton primario ancho', onclick: () => empezar(elegida) }, `Empezar rutina ${elegida}`),
       ]
       : h('div', { class: 'placa vacio' },
         h('p', {}, estado.rutinas[elegida].length ? `En ${nombreGym(gym)} no hay ejercicios de la rutina ${elegida}.` : `La rutina ${elegida} todavía no tiene ejercicios.`),
@@ -226,6 +233,7 @@ function pantallaEntreno() {
   if (!a) return pantallaHoy();
   const falta = a.entradas.findIndex((e) => efectivas(e).length < e.plan.series);
   return {
+    pie: falta >= 0 ? h('div', { class: 'guardar' }, h('button', { class: 'boton primario', onclick: () => ir({ n: 'serie', i: falta }) }, `${a.entradas.some((e) => e.series.length) ? 'Seguir con' : 'Empezar con'} ${estado.ejercicios[a.entradas[falta].exId].nombre}`)) : null,
     pestana: 'hoy',
     cuerpo: [
       volver('Hoy', { n: 'hoy' }),
@@ -241,7 +249,6 @@ function pantallaEntreno() {
           n ? h('div', { class: 'carga' }, seriesTxtCorto(e, ej)) : cargaReco(reco, ej)));
       })),
       h('button', { class: 'enlace', onclick: () => elegirEjercicio(agregarSoloHoy, { gym: gimnasioDe(estado, a) }) }, '+ Agregar un ejercicio solo hoy'),
-      falta >= 0 && h('button', { class: 'boton primario ancho', onclick: () => ir({ n: 'serie', i: falta }) }, `Seguir con ${estado.ejercicios[a.entradas[falta].exId].nombre}`),
       h('button', { class: `boton ancho ${falta >= 0 ? 'fondo-suelto' : 'primario'}`, onclick: terminar }, 'Terminar entrenamiento'),
     ],
   };
@@ -279,6 +286,9 @@ function terminar() {
 // ---------- Registrar series ----------
 
 let borrador = null; // lo que está escrito y aún no se guarda
+const abiertos = new Set(); // secciones desplegadas: siguen abiertas al volver a pintar
+const desplegable = (titulo, ...hijos) => h('details', { open: abiertos.has(titulo), ontoggle: (ev) => { if (ev.target.open) abiertos.add(titulo); else abiertos.delete(titulo); } },
+  h('summary', {}, titulo), h('div', { class: 'pila' }, hijos));
 
 function pantallaSerie() {
   const a = estado.activa;
@@ -295,7 +305,7 @@ function pantallaSerie() {
   if (borrador?.llave !== llave) {
     const ultima = hechas.at(-1);
     borrador = {
-      llave, cal: false,
+      llave, cal: false, extra: false,
       peso: ultima ? convertir(ultima.peso, ultima.unidad, ej.unidad) : reco.peso ?? TIPOS[ej.tipo].inicio[ej.unidad],
       reps: reco.reps[Math.min(n, reco.reps.length - 1)],
     };
@@ -308,42 +318,84 @@ function pantallaSerie() {
   const dibujarEscalera = () => zonaEscalera.replaceChildren(escalera(e, ej, antes, filas));
   dibujarEscalera();
 
-  const botonGuardar = h('button', { class: `boton ${completas ? '' : 'primario'}`, onclick: () => guardarSerie(e, ej) }, completas ? 'Una más' : `Guardar serie ${n + 1}`);
-  const botonSeguir = completas && h('button', { class: 'boton primario', onclick: () => ir(sigue === undefined ? { n: 'entreno' } : { n: 'serie', i: sigue }) },
+  const registrando = !completas || borrador.extra; // hay una serie abierta en la tabla
+  const botonGuardar = registrando
+    ? h('button', { class: 'boton primario', onclick: () => guardarSerie(e, ej) })
+    : h('button', { class: 'boton', onclick: () => { borrador.extra = true; pintar(); } }, 'Otra serie');
+  const rotular = () => {
+    if (!registrando) return;
+    const que = borrador.cal ? 'calentamiento' : `serie ${n + 1}`;
+    botonGuardar.replaceChildren(h('span', {}, `Guardar ${que}`), h('small', {}, `${pesoTxt(borrador.peso, ej)} × ${borrador.reps}`));
+  };
+  rotular();
+  const tabla = tablaSeries(e, ej, antes, porSerie, reco, registrando, () => { dibujarEscalera(); rotular(); });
+  const botonSeguir = !registrando && h('button', { class: 'boton primario', onclick: () => ir(sigue === undefined ? { n: 'entreno' } : { n: 'serie', i: sigue }) },
     sigue === undefined ? 'Volver a la lista' : `Sigue: ${estado.ejercicios[a.entradas[sigue].exId].nombre}`);
 
   return {
     pie: h('div', {}, preguntaRIR(e, n), h('div', { class: 'guardar' }, botonGuardar, botonSeguir)),
     cuerpo: [
       volver(`Rutina ${a.rutina}`, { n: 'entreno' }),
-      h('h1', {}, ej.nombre),
+      h('div', {}, h('p', { class: 'chico' }, `Ejercicio ${vista.i + 1} de ${a.entradas.length}`), h('h1', {}, ej.nombre)),
       h('section', { class: 'pila junta' },
-        reco.peso === null ? null : h('div', { class: 'meta-hoy' },
-          h('span', { class: 'num' }, pesoTxt(reco.peso, ej)),
-          h('span', {}, `busca ${metaTxt(reco.reps)} reps`),
+        reco.peso === null ? h('p', {}, `Primera vez: elige un peso con el que te salgan de ${e.plan.min} a ${e.plan.max} reps.`) : h('div', { class: 'meta-hoy' },
+          h('span', {}, 'Tu meta'),
+          h('span', { class: 'num' }, `${pesoTxt(reco.peso, ej)} × ${metaTxt(reco.reps)}`),
           reco.tipo === 'sube' && h('span', { class: 'etq amarilla' }, `Subes ${fmt(redondear(reco.peso - reco.antes))} ${ej.unidad}`)),
-        antes && h('p', {}, `Vez pasada: ${seriesTxt(antes, ej)}`),
-        h('p', { class: 'chico' }, reco.motivo),
         reco.nota && h('p', { class: 'chico' }, reco.nota),
-        h('p', {}, [e.plan.descanso && `${descansoTxt(e.plan)} entre series.`, objetivoRIR(e.plan).texto].filter(Boolean).join(' ')),
-        !e.series.length && h('div', {}, h('button', { class: 'enlace', onclick: () => pedirSustituto(gym, e.exId, a.rutina) }, '¿No hay aquí? Cambiarlo'))),
-      h('section', { class: 'placa pila' },
-        zonaEscalera,
+        h('p', { class: 'chico' }, [e.plan.descanso && `${descansoTxt(e.plan)} entre series.`, objetivoRIR(e.plan).texto].filter(Boolean).join(' '))),
+      tabla,
+      h('section', { class: 'placa' }, desplegable('Más opciones',
+        !e.series.length && h('button', { class: 'boton ancho', onclick: () => pedirSustituto(gym, e.exId, a.rutina) }, '¿No hay esta máquina? Cambiar ejercicio'),
+        h('label', { class: 'casilla' }, h('input', { type: 'checkbox', checked: borrador.cal, onchange: (ev) => { borrador.cal = ev.target.checked; if (completas) borrador.extra = true; pintar(); } }), 'Es calentamiento (no cuenta)'),
+        h('p', { class: 'chico' }, `${TIPOS[ej.tipo].ayuda} Toca el número para escribirlo.`),
         unidades('Unidad del peso', ej.unidad, (u) => {
           const paso = TIPOS[ej.tipo].paso[u];
           borrador.peso = convertirCargable(borrador.peso, ej.unidad, u, paso);
           ponerMedida(estado, e.exId, gym, { unidad: u, paso });
           guardar(); pintar();
-        }),
-        control('Peso', ej, borrador.peso, ej.paso, 0, (v) => { borrador.peso = v; dibujarEscalera(); }),
-        control('Repeticiones', null, borrador.reps, 1, 1, (v) => { borrador.reps = v; }),
-        h('p', { class: 'chico' }, `${TIPOS[ej.tipo].ayuda} Toca el número para escribirlo.`),
-        h('label', { class: 'casilla' }, h('input', { type: 'checkbox', checked: borrador.cal, onchange: (ev) => { borrador.cal = ev.target.checked; } }), 'Es calentamiento (no cuenta)')),
-      (e.series.length > 0 || antes) && h('section', { class: 'placa' },
-        h('h2', {}, antes ? `Hoy y la vez pasada (${etiquetaSesion(anterior.sesion)})` : 'Hoy'),
-        listaSeries(e, ej, antes, porSerie)),
+        }))),
+      h('section', { class: 'placa pila' },
+        h('h2', {}, 'Cuánto te falta para subir de peso'),
+        zonaEscalera,
+        h('p', { class: 'chico' }, `Cada columna es una repetición y cada raya, una serie: fuerte lo de hoy, tenue lo de la vez pasada. Cuando ${e.plan.series === 1 ? 'tu serie llegue' : `tus ${e.plan.series} series lleguen`} a ${e.plan.max}, toca subir.`),
+        reco.peso !== null && h('p', { class: 'chico' }, reco.motivo)),
     ],
   };
+}
+
+// Todas las series a la vista: hechas (se tocan para corregir), la que toca (con controles) y las que faltan.
+function tablaSeries(e, ej, antes, porSerie, reco, registrando, alCambiar) {
+  const previa = (i) => h('span', { class: 'previa' }, antes?.series[i] ? `${fmt(antes.series[i].peso)} × ${repsTxt(antes.series[i])}` : '–');
+  const pesos = []; // las que faltan siguen al peso que se está escribiendo
+  let k = 0;
+  const filas = e.series.map((s) => {
+    const i = s.cal ? null : k++;
+    return h('li', {}, h('button', { class: 'renglon-serie hecha', 'aria-label': `Editar ${s.cal ? 'calentamiento' : `serie ${i + 1}`}: ${fmt(convertir(s.peso, s.unidad, ej.unidad))} ${ej.unidad} por ${s.reps}`, onclick: () => editarSerie(e, s, ej) },
+      h('span', { class: 'marca' }, s.cal ? 'C' : '✓'),
+      i === null ? h('span', { class: 'previa' }, 'Calent.') : previa(i),
+      h('span', { class: 'dato' }, fmt(convertir(s.peso, s.unidad, ej.unidad))),
+      h('span', { class: 'dato' }, String(s.reps), rpeTxt(s.rir) && h('small', {}, rpeTxt(s.rir))),
+      porSerie.has(s.id) && h('span', { class: 'etq amarilla pr' }, 'PR')));
+  });
+  if (registrando) {
+    filas.push(h('li', { class: 'serie-activa' },
+      h('div', { class: 'fila' }, h('span', { class: 'marca' }, borrador.cal ? 'C' : String(k + 1)),
+        h('h2', { class: 'crece' }, borrador.cal ? 'Calentamiento' : `Serie ${k + 1}`),
+        !borrador.cal && antes?.series[k] && h('span', { class: 'chico' }, `Antes ${fmt(antes.series[k].peso)} × ${repsTxt(antes.series[k])}`)),
+      h('div', { class: 'dos' },
+        control('Peso', ej, borrador.peso, ej.paso, 0, (v) => { borrador.peso = v; for (const p of pesos) p.textContent = fmt(v); alCambiar(); }),
+        control('Repeticiones', null, borrador.reps, 1, 1, (v) => { borrador.reps = v; alCambiar(); }))));
+    for (let i = borrador.cal ? k : k + 1; i < e.plan.series; i++) {
+      const peso = h('span', { class: 'dato' }, fmt(borrador.peso));
+      pesos.push(peso);
+      filas.push(h('li', {}, h('div', { class: 'renglon-serie falta' }, h('span', { class: 'marca' }, String(i + 1)), previa(i), peso,
+        h('span', { class: 'dato' }, String(reco.reps[Math.min(i, reco.reps.length - 1)])))));
+    }
+  }
+  return h('section', { class: 'placa series' },
+    h('div', { class: 'renglon-serie cabeza', 'aria-hidden': 'true' }, h('span', {}, 'Serie'), h('span', {}, 'Vez pasada'), h('span', {}, ej.unidad), h('span', {}, 'Reps')),
+    h('ol', {}, filas));
 }
 
 // Botones 0 a 5+. Tocar el elegido lo quita.
@@ -566,11 +618,56 @@ function pantallaComparar() {
 
 // ---------- Progreso por ejercicio ----------
 
+const cabezaProgreso = (cual) => [
+  h('h1', {}, 'Progreso'),
+  h('div', { class: 'segmentos', role: 'group', 'aria-label': 'Qué ver' }, [['progreso', 'Récords'], ['volumen', 'Series por músculo']].map(([n, nombre]) => h('button', { 'aria-pressed': String(n === cual), onclick: () => ir({ n }) }, nombre))),
+];
+
+function pantallaVolumen() {
+  const actual = Math.max(1, numeroSemana(estado, ahora()));
+  const sem = Math.min(vista.sem ?? actual, actual);
+  const hecho = volumenSemana(estado, sem, trabajoDe);
+  const antes = sem > 1 ? volumenSemana(estado, sem - 1, trabajoDe).musculos : {};
+  const plan = volumenPlan(estado, estado.gimnasio, trabajoDe);
+  const nada = { directos: 0, indirectos: 0, total: 0 };
+  const con = MUSCULOS.filter((m) => hecho.musculos[m] || plan.musculos[m]);
+  const sin = MUSCULOS.filter((m) => !con.includes(m));
+  const porElegir = [...new Set([...hecho.sinMusculo, ...plan.sinMusculo].map((id) => estado.ejercicios[id].nombre))];
+  const mover = (a) => { vista = { n: 'volumen', sem: a }; pintar(); };
+  const partes = (v) => [`${v.directos} ${v.directos === 1 ? 'directa' : 'directas'}`, v.indirectos && `${v.indirectos} ${v.indirectos === 1 ? 'indirecta' : 'indirectas'}`].filter(Boolean).join(' + ');
+
+  return { pestana: 'progreso', cuerpo: [
+    cabezaProgreso('volumen'),
+    h('div', { class: 'fila iconitos' },
+      h('button', { 'aria-label': 'Semana anterior', disabled: sem <= 1, onclick: () => mover(sem - 1) }, '‹'),
+      h('h2', { class: 'crece centro', 'aria-live': 'polite' }, `Semana ${sem}${sem === actual ? ' (esta)' : ''}`),
+      h('button', { 'aria-label': 'Semana siguiente', disabled: sem >= actual, onclick: () => mover(sem + 1) }, '›')),
+    porElegir.length > 0 && h('section', { class: 'placa pila' },
+      h('p', { class: 'chico' }, 'Estos ejercicios aún no cuentan. Elige el músculo principal de cada uno.'),
+      porElegir.map((nombre) => h('label', { class: 'campo' }, nombre, h('select', { onchange: (ev) => {
+        for (const e of Object.values(estado.ejercicios)) if (e.nombre === nombre) e.musculo = ev.target.value;
+        guardar(); pintar();
+      } }, h('option', { value: '' }, 'Elegir músculo'), MUSCULOS.map((m) => h('option', { value: m }, m)))))),
+    con.length > 0 && h('ul', { class: 'lista' }, con.map((m) => {
+      const v = hecho.musculos[m] ?? nada; const meta = plan.musculos[m]?.total ?? 0;
+      return h('li', { class: 'musculo' },
+        h('div', { class: 'fila' },
+          h('div', { class: 'crece' }, h('strong', {}, m), h('p', { class: 'chico' }, partes(v))),
+          h('div', { class: 'carga' }, fmt(v.total), meta > 0 && h('span', { class: 'meta-vol' }, ` de ${fmt(meta)}`), sem > 1 && h('small', {}, `Semana ${sem - 1}: ${fmt(antes[m]?.total ?? 0)}`))),
+        h('div', { class: 'barra-vol', 'aria-hidden': 'true' }, h('i', { class: meta && v.total >= meta ? 'llena' : null, style: `width:${meta ? Math.min(100, (v.total / meta) * 100) : 100}%` })));
+    })),
+    sin.length > 0 && h('p', { class: 'chico' }, `Sin series en tu rutina: ${sin.join(', ')}.`),
+    h('section', { class: 'placa metodo chico' },
+      h('p', {}, `Una serie cuenta 1 para el músculo principal y ½ para los que ayudan: en press banca, 1 de pecho y ½ de tríceps. No cuentan los calentamientos ni el entrenamiento que aún no terminas.`),
+      h('p', {}, `"De" es lo que suma tu rutina de hoy (A, B y C${variosGyms() ? ` en ${nombreGym(estado.gimnasio)}` : ''}); no es un número ideal. Más series suelen dar más músculo, pero cada una suma menos que la anterior.`)),
+  ] };
+}
+
 function pantallaProgreso() {
   const ids = Object.keys(estado.ejercicios).filter((id) => historial(estado, id).length)
     .sort((a, b) => estado.ejercicios[a].nombre.localeCompare(estado.ejercicios[b].nombre, 'es'));
   return { cuerpo: [
-    h('h1', {}, 'Progreso'),
+    cabezaProgreso('progreso'),
     ids.length
       ? h('ul', { class: 'lista' }, ids.map((id) => {
         const ej = ejDe(id, estado.gimnasio);
@@ -1040,14 +1137,14 @@ async function entregar(nombre, texto, tipo) {
 
 async function respaldar() {
   const marca = { fecha: ahora(), sesiones: estado.sesiones.length };
-  if (!await entregar(`una-mas-copia-${hoyISO()}.json`, JSON.stringify({ ...estado, respaldo: marca }, null, 1), 'application/json')) return;
+  if (!await entregar(`overload-copia-${hoyISO()}.json`, JSON.stringify({ ...estado, respaldo: marca }, null, 1), 'application/json')) return;
   estado.respaldo = marca;
   guardar(); pintar(); avisar('Copia lista');
 }
 
 async function exportarCSV() {
   if (!estado.sesiones.length) { avisar('Todavía no hay entrenamientos que exportar.'); return; }
-  if (await entregar(`una-mas-${hoyISO()}.csv`, `\uFEFF${aCSV(estado)}`, 'text/csv')) avisar('CSV listo');
+  if (await entregar(`overload-${hoyISO()}.csv`, `\uFEFF${aCSV(estado)}`, 'text/csv')) avisar('CSV listo');
 }
 
 function elegirCopia() {
@@ -1056,7 +1153,7 @@ function elegirCopia() {
     if (!archivo) return;
     let nuevo;
     try { nuevo = validar(JSON.parse(await archivo.text())); } catch (e) {
-      abrirDialogo(h('h2', {}, 'No se pudo restaurar'), h('p', {}, e instanceof SyntaxError ? 'El archivo no es una copia de Una Más.' : e.message), h('p', { class: 'chico' }, 'Tus datos no cambiaron.'), h('button', { class: 'boton primario', onclick: cerrarDialogo }, 'Entendido'));
+      abrirDialogo(h('h2', {}, 'No se pudo restaurar'), h('p', {}, e instanceof SyntaxError ? 'El archivo no es una copia de Overload.' : e.message), h('p', { class: 'chico' }, 'Tus datos no cambiaron.'), h('button', { class: 'boton primario', onclick: cerrarDialogo }, 'Entendido'));
       return;
     }
     confirmar({
@@ -1075,7 +1172,7 @@ function elegirCopia() {
 
 const PANTALLAS = {
   hoy: pantallaHoy, entreno: pantallaEntreno, serie: pantallaSerie, sesion: pantallaSesion, comparar: pantallaComparar,
-  progreso: pantallaProgreso, ejercicio: pantallaEjercicio, ajustes: pantallaAjustes, rutina: pantallaRutina, gimnasio: pantallaGimnasio,
+  progreso: pantallaProgreso, volumen: pantallaVolumen, ejercicio: pantallaEjercicio, ajustes: pantallaAjustes, rutina: pantallaRutina, gimnasio: pantallaGimnasio,
 };
 
 pintar();
