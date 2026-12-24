@@ -439,6 +439,89 @@ export function previas(estado, rutina, exId, antesDe = null) {
   return mismas.length ? mismas : todas;
 }
 
+// ---------- La misma máquina en otro gimnasio ----------
+
+// 80 kg en una máquina no pesan lo mismo en otra. La equivalencia no se guarda: sale de las
+// sesiones, así que se corrige sola si corriges una serie. Cada vez que se pasó de un gimnasio al
+// otro, el cociente de los máximos estimados es una muestra; se promedian las últimas, y como van
+// en los dos sentidos, lo que se progresó entre una y otra casi se cancela.
+const MUESTRAS = 4;
+const CAMBIO_ENTRE = 2;        // % de diferencia que ya cuenta como cambio (una rep son unos 2.5)
+const DE_PLACAS = ['maquina', 'polea'];
+const sinMarcas = (t) => t.trim().toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+
+export function mismaMaquina(estado, a, b) {
+  const x = estado.ejercicios[a]; const y = estado.ejercicios[b];
+  if (a === b) return true;
+  if (!x?.gimnasio || !y?.gimnasio || x.gimnasio === y.gimnasio) return false;
+  return (a.split('@')[0] === b.split('@')[0] || sinMarcas(x.nombre) === sinMarcas(y.nombre))
+    && (x.tipo === y.tipo || (DE_PLACAS.includes(x.tipo) && DE_PLACAS.includes(y.tipo)));
+}
+
+// Por cuánto multiplicar los kg de una para tener los de la otra. null = aún no se sabe.
+export function equivalencia(estado, de, a, antesDe = null) {
+  if (estado.ejercicios[de].tipo === 'mancuernas') return 1; // una mancuerna pesa igual en todos lados
+  const filas = [...historial(estado, de), ...historial(estado, a)]
+    .filter((f) => !antesDe || f.sesion.inicio < antesDe)
+    .sort((x, y) => porFecha(x.sesion, y.sesion))
+    .map((f) => ({ ex: f.entrada.exId, rutina: f.sesion.rutina, rm: resumir(f.entrada, 'kg').rm }))
+    .filter((f) => f.rm);
+  const cambios = (xs) => xs.slice(1).flatMap((y, i) => {
+    const x = xs[i];
+    return x.ex === y.ex ? [] : [Math.log(y.ex === a ? y.rm / x.rm : x.rm / y.rm)];
+  });
+  const porRutina = RUTINAS.flatMap((r) => cambios(filas.filter((f) => f.rutina === r)));
+  const muestras = (porRutina.length ? porRutina : cambios(filas)).slice(-MUESTRAS);
+  return muestras.length ? Math.exp(promedio(muestras)) : null;
+}
+
+// Pasa lo que tocaría en un gimnasio a un peso que se pueda cargar en el otro, y ajusta las reps al redondeo.
+function traducir(r, factor, de, a, { min, max }) {
+  const kg = aKg(r.peso, de.unidad) * factor;
+  const ideal = a.unidad === 'lb' ? kg / KG_POR_LB : kg;
+  const repsCon = (w) => r.reps.map((x) => Math.round(repsEsperadas(ideal * (1 + x / 30), w)));
+  let pasos = Math.max(1, Math.round(ideal / a.paso));
+  if (pasos > 1 && Math.min(...repsCon(pasos * a.paso)) < min) pasos--;
+  const peso = redondear(pasos * a.paso);
+  return { peso, reps: repsCon(peso).map((x) => Math.min(max, Math.max(min, x))) };
+}
+
+// Lo que toca hoy: si la última vez fue en otro gimnasio, parte de ahí en vez de empezar de cero.
+export function sugerir(estado, rutina, exId, plan, gym, antesDe = null) {
+  const filas = previas(estado, rutina, exId, antesDe);
+  const propia = () => ({ reco: proponer(estado, exId, plan, gym, filas.map((f) => f.entrada)), filas });
+  if (!estado.ejercicios[exId].gimnasio) return propia();
+  const todas = sesionesDe(estado).filter((s) => !antesDe || s.inicio < antesDe).reverse()
+    .flatMap((sesion) => sesion.entradas.filter((e) => efectivas(e).length && mismaMaquina(estado, exId, e.exId)).map((entrada) => ({ sesion, entrada })));
+  const ultima = todas.find((f) => f.sesion.rutina === rutina) ?? todas[0];
+  if (!ultima || ultima.entrada.exId === exId) return propia();
+
+  const otro = ultima.entrada.exId;
+  const alla = proponer(estado, otro, plan, gimnasioDe(estado, ultima.sesion), previas(estado, rutina, otro, antesDe).map((f) => f.entrada));
+  if (!(alla.peso > 0)) return propia();
+  const sabida = equivalencia(estado, otro, exId, antesDe);
+  const de = estado.ejercicios[otro]; const a = estado.ejercicios[exId];
+  const t = traducir(alla, sabida ?? 1, de, a, plan);
+  const nombre = estado.gimnasios.find((g) => g.id === gimnasioDe(estado, ultima.sesion))?.nombre ?? 'el otro gimnasio';
+  const iguales = alla.reps.every((x) => x === alla.reps[0]);
+  return { filas, reco: {
+    tipo: 'traduce', ...t, nota: null, otro: { ...ultima, ej: de, gimnasio: nombre, sabida: sabida !== null },
+    motivo: `En ${nombre} te tocarían ${fmt(alla.peso)} ${de.unidad} × ${iguales ? alla.reps[0] : alla.reps.join(' · ')}. Aquí equivale a unos ${fmt(t.peso)} ${a.unidad}${sabida !== null ? (a.tipo === 'mancuernas' ? '' : ', según tus sesiones en los dos gimnasios') : ', solo convirtiendo la unidad'}.`,
+  } };
+}
+
+// Compara la misma máquina en dos gimnasios, en porcentaje. La equivalencia sale de sesiones
+// anteriores a las dos: si se usara esta misma, siempre saldría "igual".
+export function compararEntre(estado, antes, ahora) {
+  const hasta = [antes, ahora].map((f) => f.sesion.inicio).sort()[1];
+  const factor = equivalencia(estado, antes.entrada.exId, ahora.entrada.exId, hasta);
+  const x = resumir(antes.entrada, 'kg')?.rm; const y = resumir(ahora.entrada, 'kg')?.rm;
+  if (factor === null || !x || !y) return { dir: 'nuevo', texto: 'Punto de partida', pct: null };
+  const pct = (y / (x * factor) - 1) * 100;
+  if (Math.abs(pct) < CAMBIO_ENTRE) return { dir: 'igual', texto: 'Casi igual', pct };
+  return { dir: pct > 0 ? 'sube' : 'baja', texto: `${pct > 0 ? '+' : '−'}${fmt(Math.abs(pct), 0)} % aprox.`, pct };
+}
+
 // ---------- PRs ----------
 
 // Repasa todo en orden cronológico, así que si corriges o borras una serie los

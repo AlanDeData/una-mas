@@ -1,6 +1,6 @@
 // Overload · pantallas. Los cálculos están en logica.js.
 import {
-  RUTINAS, NOMBRE_PR, efectivas, resumirEn, entradaEn, pesoEn, enKg, compartido, cargaDe, aMarca, discosPorLado, marcaDe, ponerMarca, proponer, recomendar, comparar, siguientePeso, unRM, convertir,
+  RUTINAS, NOMBRE_PR, efectivas, resumirEn, entradaEn, pesoEn, enKg, compartido, cargaDe, aMarca, discosPorLado, marcaDe, ponerMarca, sugerir, mismaMaquina, compararEntre, recomendar, comparar, siguientePeso, unRM, convertir,
   sesionesDe, historial, previas, calcularPRs, numeroSemana, mismaSemana, siguienteRutina,
   ejercicioEn, ponerMedida, ponerUnidadGimnasio, convertirCargable, esLibre, gimnasiosActivos, gimnasioDe, resolver, completar, ponerEnGimnasio,
   hayEn, marcarHay, cambiarMaquina, otrasMaquinas,
@@ -116,8 +116,8 @@ const etiquetaDir = (c) => h('span', { class: `etq ${c.dir}` }, h('span', { 'ari
 
 const ejDe = (exId, gym) => ejercicioEn(estado, exId, gym);
 function recoDe(rutina, exId, plan, gym, antesDe = null) {
-  const filas = previas(estado, rutina, exId, antesDe);
-  return { reco: proponer(estado, exId, plan, gym, filas.map((f) => f.entrada)), anterior: filas[0] ?? null, filas };
+  const { reco, filas } = sugerir(estado, rutina, exId, plan, gym, antesDe);
+  return { reco, anterior: filas[0] ?? null, filas };
 }
 
 const enLibras = (ej) => compartido(ej) && ej.unidad !== 'kg'; // aquí se carga en lb, pero la marca va en kg
@@ -193,7 +193,7 @@ function pantallaHoy() {
     h('div', { class: 'fila al-pie' }, selectorGym(), h('button', { class: 'boton fondo-suelto', onclick: () => ir({ n: 'gimnasio', id: gym, atras: { n: 'hoy', rutina: elegida } }) }, 'Máquinas')),
     !estado.sesiones.length && h('section', { class: 'placa' }, h('h2', {}, 'Cómo funciona'), h('ol', { class: 'pasos' },
       h('li', {}, 'Pon tus marcas en kg, por ejemplo 60 kg × 5.'),
-      h('li', {}, 'Elige tu gimnasio y toca Empezar.'),
+      h('li', {}, 'Toca Empezar y elige tu gimnasio.'),
       h('li', {}, 'Guarda cada serie con su peso y sus reps.'),
       h('li', {}, 'La próxima vez, la app te dice cuánto cargar.')),
       h('button', { class: 'boton ancho', onclick: () => ir({ n: 'marcas', atras: { n: 'hoy', rutina: elegida } }) }, 'Poner mis marcas')),
@@ -206,7 +206,7 @@ function pantallaHoy() {
           h('div', {}, h('p', { class: 'chico' }, elegida === siguienteRutina(estado) ? 'Hoy te toca' : 'Elegiste'),
             h('h2', { class: 'titular' }, `Rutina ${elegida}`),
             h('p', { class: 'chico' }, `${items.length} ejercicios, ${items.reduce((t, it) => t + it.series, 0)} series`)),
-          h('button', { class: 'boton primario ancho', onclick: () => empezar(elegida) }, 'Empezar')),
+          h('button', { class: 'boton primario ancho', onclick: () => preguntarGym(elegida) }, 'Empezar')),
         h('ol', { class: 'lista' }, items.map((it, i) => {
           const ej = ejDe(it.exId, gym);
           const { reco } = recoDe(elegida, it.exId, it, gym);
@@ -230,6 +230,24 @@ function cargaReco(reco, ej) {
   return h('div', { class: 'carga' }, pesoTxt(reco.marca ?? reco.peso, enKg(ej)),
     enLibras(ej) && reco.peso > 0 && h('small', {}, `aquí ${pesoTxt(reco.peso, ej)}`),
     h('small', {}, reco.tipo === 'sube' ? h('span', { class: 'etq amarilla' }, `Subes, busca ${reco.reps[0]}`) : `busca ${metaTxt(reco.reps)}`));
+}
+
+// Al empezar siempre se confirma dónde: de ahí salen las máquinas y los pesos.
+function preguntarGym(rutina) {
+  const recientes = sesionesDe(estado).reverse().map((s) => gimnasioDe(estado, s));
+  const lugar = (g) => (g.id === estado.gimnasio ? -1 : recientes.includes(g.id) ? recientes.indexOf(g.id) : Infinity);
+  const gyms = gimnasiosActivos(estado).map((g) => [lugar(g), g]).sort(([a], [b]) => (a === b ? 0 : a - b)).map(([, g]) => g);
+  abrirDialogo(
+    h('h2', {}, '¿En qué gimnasio estás?'),
+    gyms.map((g, i) => h('button', { class: `boton ancho ${i ? '' : 'primario'}`, onclick: () => {
+      cerrarDialogo();
+      estado.gimnasio = g.id;
+      if (estado.rutinas[rutina].some((it) => resolver(estado, it, g.id))) empezar(rutina);
+      else { guardar(); ir({ n: 'hoy', rutina }); }
+    } }, g.nombre)),
+    h('button', { class: 'enlace', onclick: nuevoGym }, '+ Agregar gimnasio'),
+    h('button', { class: 'enlace', onclick: cerrarDialogo }, 'Cancelar'),
+  );
 }
 
 function empezar(rutina) {
@@ -364,15 +382,17 @@ function pantallaSerie() {
           h('span', { class: 'num' }, `${pesoTxt(reco.marca ?? reco.peso, enKg(ej))} × ${metaTxt(reco.reps)}`),
           reco.tipo === 'sube' && h('span', { class: 'etq amarilla' }, `Subes ${fmt(redondear((reco.marca ?? reco.peso) - reco.antes))} ${enKg(ej).unidad}`)),
         enLibras(ej) && reco.peso > 0 && h('p', {}, `Aquí carga ${pesoTxt(reco.peso, ej)}.`),
+        reco.otro && h('p', {}, `Lo último fue en ${reco.otro.gimnasio}: ${seriesTxt(resumirEn(reco.otro.entrada, reco.otro.ej), reco.otro.ej)}.`),
+        reco.otro && !reco.otro.sabida && h('p', { class: 'chico' }, 'Es tu primera vez con esta máquina aquí. Si la sientes distinta, cambia el peso: la app aprende la diferencia.'),
         reco.nota && h('p', { class: 'chico' }, reco.nota),
         h('p', { class: 'chico' }, [e.plan.descanso && `${descansoTxt(e.plan)} entre series.`, objetivoRIR(e.plan).texto].filter(Boolean).join(' '))),
-      !filas.length && botonMarca(e.exId, gym),
+      !filas.length && !reco.otro && botonMarca(e.exId, gym),
       tabla,
       h('section', { class: 'placa' }, desplegable('Más opciones',
         !e.series.length && h('button', { class: 'boton ancho', onclick: () => pedirSustituto(gym, e.exId, a.rutina) }, '¿No hay esta máquina? Cambiar ejercicio'),
         h('label', { class: 'casilla' }, h('input', { type: 'checkbox', checked: borrador.cal, onchange: (ev) => { borrador.cal = ev.target.checked; if (completas) borrador.extra = true; pintar(); } }), 'Es calentamiento (no cuenta)'),
         h('p', { class: 'chico' }, `${TIPOS[ej.tipo].ayuda} Toca el número para escribirlo.`),
-        filas.length > 0 && botonMarca(e.exId, gym),
+        (filas.length > 0 || reco.otro) && botonMarca(e.exId, gym),
         unidades('Unidad del peso', ej.unidad, (u) => {
           const paso = TIPOS[ej.tipo].paso[u];
           borrador.peso = compartido(ej) ? pesoEn({ peso: borrador.peso, unidad: ej.unidad }, { ...ej, unidad: u, paso }) : convertirCargable(borrador.peso, ej.unidad, u, paso);
@@ -664,34 +684,44 @@ function pantallaComparar() {
     h('select', { onchange: (ev) => { vista = { n: 'comparar', rutina, a: antesS?.id, b: ahoraS.id, [cual]: ev.target.value }; pintar(); } },
       ses.map((s) => { const o = h('option', { value: s.id }, etiquetaSesion(s)); o.selected = s === actual; return o; })));
 
-  const ids = [...new Set([...ahoraS.entradas, ...(antesS?.entradas ?? [])].map((e) => e.exId))];
-  const buscar = (s, id, ej) => { const e = s?.entradas.find((x) => x.exId === id); return e ? resumirEn(e, ej) : null; };
-  const todos = [...new Set(ses.toReversed().flatMap((s) => s.entradas.map((e) => e.exId)))];
+  // Una fila por ejercicio: la misma máquina de otro gimnasio va en la misma fila, cada una en su unidad.
+  const unicos = (xs) => xs.reduce((ya, id) => (ya.some((x) => mismaMaquina(estado, x, id)) ? ya : [...ya, id]), []);
+  const ids = unicos([...ahoraS.entradas, ...(antesS?.entradas ?? [])].map((e) => e.exId));
+  const buscar = (s, id) => {
+    const entrada = s?.entradas.find((x) => x.exId === id) ?? s?.entradas.find((x) => mismaMaquina(estado, x.exId, id));
+    if (!entrada) return null;
+    const ej = enKg(ejDe(entrada.exId, gymDe(s)));
+    const r = resumirEn(entrada, ej);
+    return r && { sesion: s, entrada, ej, r };
+  };
+  const todos = unicos(ses.toReversed().flatMap((s) => s.entradas.map((e) => e.exId)));
+  const juntas = (id) => new Set(ses.map((s) => buscar(s, id)?.entrada.exId).filter(Boolean)).size > 1;
 
   return { cuerpo: [
     cabeza,
     ses.length > 1
       ? h('div', { class: variosGyms() ? 'pila junta' : 'dos' }, elegir('a', 'Antes', antesS), elegir('b', 'Después', ahoraS))
       : h('p', { class: 'chico' }, `Solo hay una rutina ${rutina} registrada (${etiquetaSesion(ahoraS)}). La comparación aparece con la segunda.`),
-    antesS && gymDe(antesS) !== gymDe(ahoraS) && h('p', { class: 'chico' }, 'Son gimnasios distintos: solo se comparan press banca, sentadilla, peso muerto y los de peso corporal. Lo demás se mide en cada gimnasio.'),
+    antesS && gymDe(antesS) !== gymDe(ahoraS) && h('p', { class: 'chico' }, 'Son gimnasios distintos. En las máquinas, el cambio es aproximado: la app usa la equivalencia que aprendió de tus sesiones anteriores en los dos. "Punto de partida" es la primera vez que pasas de uno a otro.'),
     antesS && antesS !== ahoraS && h('ul', { class: 'lista' }, ids.map((id) => {
-      const ej = enKg(ejDe(id, gymDe(ahoraS)));
-      const x = buscar(antesS, id, ej); const y = buscar(ahoraS, id, ej);
-      const c = x && y ? comparar(x, y, ej.unidad) : { dir: 'nuevo', texto: y ? 'Nuevo' : 'No se hizo' };
-      const lado = (r, cls) => h('div', { class: cls }, r
-        ? [h('div', { class: 'num' }, pesoTxt(r.peso, ej)), h('div', { class: 'chico' }, `${r.series.map(repsTxt).join(' · ')} reps`)]
+      const x = buscar(antesS, id); const y = buscar(ahoraS, id);
+      const { ej } = y ?? x ?? { ej: ejDe(id, gymDe(ahoraS)) };
+      const entre = x && y && x.entrada.exId !== y.entrada.exId;
+      const c = entre ? compararEntre(estado, x, y)
+        : x && y ? comparar(resumirEn(x.entrada, ej), y.r, ej.unidad) : { dir: 'nuevo', texto: y ? 'Nuevo' : 'No se hizo' };
+      const lado = (f, cls) => h('div', { class: cls }, f
+        ? [h('div', { class: 'num' }, pesoTxt(f.r.peso, f.ej)), h('div', { class: 'chico' }, `${f.r.series.map(repsTxt).join(' · ')} reps`)]
         : h('div', { class: 'chico' }, 'Sin registro'));
       return h('li', { style: 'padding:14px 0' },
-        h('div', { class: 'fila' }, h('h2', { class: 'crece' }, nombreEj(ej)), etiquetaDir(c)),
+        h('div', { class: 'fila' }, h('h2', { class: 'crece' }, entre ? ej.nombre : nombreEj(ej)), etiquetaDir(c)),
         h('div', { class: 'versus' }, lado(x, 'vieja'), lado(y, '')));
     })),
     h('h2', {}, 'Todas las semanas'),
     h('div', { class: 'tabla', tabindex: '0', role: 'region', 'aria-label': `Todas las semanas de la rutina ${rutina}` }, h('table', {},
       h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Ejercicio'), ses.toReversed().map((s) => h('th', { scope: 'col' }, etiquetaSesion(s))))),
-      h('tbody', {}, todos.map((id) => h('tr', {}, h('th', { scope: 'row' }, nombreEj(estado.ejercicios[id])), ses.toReversed().map((s) => {
-        const ej = enKg(ejDe(id, gymDe(s)));
-        const r = buscar(s, id, ej);
-        return h('td', {}, r ? [h('b', {}, pesoTxt(r.peso, ej)), r.series.map(repsTxt).join(' · ')] : '–');
+      h('tbody', {}, todos.map((id) => h('tr', {}, h('th', { scope: 'row' }, juntas(id) ? estado.ejercicios[id].nombre : nombreEj(estado.ejercicios[id])), ses.toReversed().map((s) => {
+        const f = buscar(s, id);
+        return h('td', {}, f ? [h('b', {}, pesoTxt(f.r.peso, f.ej)), f.r.series.map(repsTxt).join(' · ')] : '–');
       })))))),
     h('button', { class: 'boton fondo-suelto ancho', onclick: () => ir({ n: 'sesion', id: ahoraS.id }) }, `Abrir o corregir ${etiquetaSesion(ahoraS)}`),
   ] };
