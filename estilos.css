@@ -100,7 +100,8 @@ nav.pestanas [aria-current="page"] { color: var(--acento); }
 /* ---------- Etiquetas de estado ---------- */
 .etq { display: inline-flex; align-items: center; gap: 4px; font-size: .8125rem; font-weight: 600; white-space: nowrap; }
 .fila > h2 + .etq { white-space: normal; max-width: 50%; }
-.etq.sube { color: var(--sube); }
+
+.etq.sube, .etq.cumple { color: var(--sube); }
 .etq.baja { color: var(--baja); }
 .etq.igual, .etq.nuevo { color: var(--tinta2); }
 .amarilla { background: var(--amarillo); color: var(--sobre-amarillo); border-radius: 5px; padding: 2px 7px; }

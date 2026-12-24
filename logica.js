@@ -137,17 +137,18 @@ function desdeMarca(marca, plan, ej) {
     return { tipo: 'baja', peso: pesoMenor(peso, marca.reps, min, ej.paso), antes: peso, reps, nota: null, motivo: `${base} Son menos de ${min} reps: empieza más ligero y súbela desde ahí.` };
   }
   const igual = Math.max(min, marca.reps);
-  return { tipo: 'repite', peso, reps: reps.map((_, i) => (i ? igual : Math.min(max, Math.max(min, marca.reps + 1)))), nota: null,
-    motivo: `${base} Mismo peso${marca.reps < max ? ', una rep más en la primera serie' : `: llega a ${max} en todas las series`}.` };
+  return { tipo: 'repite', peso, reps: reps.map((_, i) => (i ? Math.min(igual, max - 1) : Math.min(max, Math.max(min, marca.reps + 1)))), nota: null,
+    motivo: `${base} Mismo peso${marca.reps < max ? ', una rep más en la primera serie' : `: llega a ${max} en la primera serie y a ${max - 1} en las demás`}.` };
 }
 
 // Lo que toca hoy en ese gimnasio. peso: lo que se carga ahí; marca: lo mismo en kg (solo compartidos).
-export function proponer(estado, exId, plan, gym, entradas) {
+export function proponer(estado, exId, plan, gym, entradas, conAlivio = true) {
   const ej = ejercicioEn(estado, exId, gym);
   const base = enKg(ej);
   const marca = marcaDe(estado, exId);
-  const r = marca && !entradas.some((e) => efectivas(e).length) ? desdeMarca(marca, plan, base)
-    : recomendar(compartido(ej) ? entradas.map((e) => entradaEn(e, base)) : entradas, plan, base);
+  const ultima = entradas.find((e) => efectivas(e).length);
+  const r = marca && !ultima ? desdeMarca(marca, plan, base)
+    : recomendar(compartido(ej) ? entradas.map((e) => entradaEn(e, base)) : entradas, plan, base, conAlivio);
   if (!compartido(ej) || r.peso === null) return r;
   return { ...r, marca: r.peso, marcaAntes: r.antes, peso: cargaDe(r.peso, ej.unidad, ej.paso) };
 }
@@ -180,9 +181,49 @@ function pesoMenor(peso, reps, min, paso) {
 const promedio = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
 const quedoCorto = (r, min) => Math.round(promedio(r.reps)) < min;
 
+// Ya toca subir: la primera serie llegó al tope y ninguna otra quedó a más de una rep.
+export const llegoAlTope = (reps, pedidas, max) => reps.length >= pedidas && reps[0] >= max && Math.min(...reps) >= max - 1;
+
+const ESTANCADO = 3;           // sesiones seguidas sin sumar reps con el mismo peso
+const ALIVIO = 0.1;            // cuánto baja la sesión ligera
+
+function estancado(ultimas) {
+  const tres = ultimas.slice(0, ESTANCADO);
+  return tres.length === ESTANCADO && tres.every((r) => r.peso === tres[0].peso)
+    && Math.max(...tres.slice(0, -1).map((r) => sumar(r.reps))) <= sumar(tres.at(-1).reps);
+}
+// Con 3 o más en reserva no hace falta descansar, sino acercarse más al límite.
+function sobraba(ultimas) {
+  const rirs = ultimas.slice(0, ESTANCADO).map((r) => r.series.map((s) => s.rir).filter((x) => !sinRIR(x)));
+  return rirs.every((x) => x.length) && promedio(rirs.map(promedio)) >= 3;
+}
+// ¿La última sesión fue la ligera? No se guarda: sale de las sesiones, así que corregir una lo corrige.
+// Si venía de quedar debajo del mínimo, bajar no fue un descanso sino el nuevo punto de partida.
+function vieneDeLigera(ultimas, min) {
+  const antes = ultimas.slice(1);
+  return estancado(antes) && ultimas[0].peso < antes[0].peso && !sobraba(antes) && !(quedoCorto(antes[0], min) && quedoCorto(antes[1], min));
+}
+export function fueLigera(estado, sesion, entrada) {
+  const ej = enKg(ejercicioEn(estado, entrada.exId, gimnasioDe(estado, sesion)));
+  const antes = previas(estado, sesion.rutina, entrada.exId, sesion.inicio).map((f) => f.entrada);
+  const ultimas = [entrada, ...antes].filter((e) => efectivas(e).length).map((e) => resumirEn(e, ej));
+  return efectivas(entrada).length > 0 && vieneDeLigera(ultimas, entrada.plan.min);
+}
+
+// Las reps de la última vez dentro del rango y, si eso no las supera, una más en la serie más floja.
+function mismasReps(reps, n, { min, max }) {
+  return Array.from({ length: n }, (_, i) => Math.min(max, Math.max(min, reps[i] ?? reps.at(-1))));
+}
+function unaMas(reps, n, plan) {
+  const metas = mismasReps(reps, n, plan);
+  const floja = metas.indexOf(Math.min(...metas));
+  if (sumar(metas) <= sumar(reps.slice(0, n)) && metas[floja] < plan.max) metas[floja]++;
+  return metas;
+}
+
 // previas: entradas anteriores del ejercicio, de la más nueva a la más vieja.
 // Devuelve { tipo, peso, reps[], motivo, nota }.
-export function recomendar(previas, plan, ej) {
+export function recomendar(previas, plan, ej, conAlivio = true) {
   const { series: n, min, max } = plan;
   const u = ej.unidad;
   const corporal = ej.tipo === 'corporal';
@@ -205,28 +246,43 @@ export function recomendar(previas, plan, ej) {
   const otraUnidad = ult.peso > 0 && pasada.some((s) => s.unidad !== u);
   const cargable = (w, modo) => (otraUnidad ? redondear(Math.max(1, Math[modo](w / ej.paso + (modo === 'floor' ? 1e-9 : 0))) * ej.paso) : w);
 
-  // 1. Todas las series llegaron al tope: sube. Si fue sin margen, primero se repite una vez.
   const penult = ultimas[1];
-  if (hechas >= pedidas && peorSerie >= max) {
+  // 0. La última fue la sesión ligera: vuelve al peso de antes.
+  if (vieneDeLigera(ultimas, min)) {
+    return {
+      tipo: 'vuelve', peso: cargable(penult.peso, 'round'), reps: unaMas(penult.reps, n, plan), nota: null,
+      motivo: `Ya hiciste la sesión ligera. Vuelve a ${fmt(penult.peso)} ${u} y busca una rep más en total.`,
+    };
+  }
+
+  // 1. Primera serie al tope y las demás a una rep o menos: sube. Si fue sin margen, primero se repite una vez.
+  // Si no llegaron todas, solo sube cuando el salto de peso deja a la peor serie dentro del rango.
+  const todas = peorSerie >= max;
+  let saltoGrande = false;
+  if (llegoAlTope(ult.reps, pedidas, max)) {
     const objetivo = objetivoRIR(plan);
     const conRIR = !sinRIR(ult.rir);
-    const yaRepetido = penult && penult.peso === ult.peso && penult.reps.length >= pedidas && Math.min(...penult.reps) >= max;
-    if (conRIR && ult.rir < objetivo.minimo && !yaRepetido) {
+    const s = siguientePeso(ult.peso, peorSerie, min, ej.paso, corporal, conRIR ? { rir: ult.rir, meta: objetivo.meta } : null);
+    saltoGrande = !todas && !s.justo;
+    if (!saltoGrande) {
+      const llego = todas ? `Llegaste a ${max} reps en todas las series con ${fmt(ult.peso)} ${u}` : `Llegaste a ${max} reps en la primera serie y a ${max - 1} o más en las demás, con ${fmt(ult.peso)} ${u}`;
+      const yaRepetido = penult && penult.peso === ult.peso && llegoAlTope(penult.reps, pedidas, max);
+      if (conRIR && ult.rir < objetivo.minimo && !yaRepetido) {
+        return {
+          tipo: 'repite', peso: cargable(ult.peso, 'round'), reps: mismasReps(ult.reps, n, plan), nota: null,
+          motivo: `${llego}, pero al límite. Repítelo una vez; si vuelves a llegar, subes.`,
+        };
+      }
+      s.peso = cargable(s.peso, 'floor');
+      const rm = unRM(ult.peso, peorSerie);
       return {
-        tipo: 'repite', peso: cargable(ult.peso, 'round'), reps: llenar(max), nota: null,
-        motivo: `Llegaste a ${max} reps en todas las series con ${fmt(ult.peso)} ${u}, pero al límite. Repítelo una vez; si vuelves a llegar, subes.`,
+        tipo: 'sube', peso: s.peso, reps: llenar(min), antes: ult.peso,
+        motivo: `${llego}.`
+          + (conRIR && !corporal ? ` Con ${fmt(s.peso)} vuelves a unas ${min} reps${s.conReserva ? `, con ${objetivo.meta} en reserva` : ''}.` : rm && !corporal ? ` Con ${fmt(s.peso)} vuelves a unas ${min} reps.` : ` Sube y vuelve a ${min} reps.`),
+        nota: s.justo ? null
+          : `El salto más chico es de ${fmt((s.peso / ult.peso - 1) * 100, 0)} %, que es mucho. Si no sacas ${min} reps, quédate en ${fmt(ult.peso)} ${u} hasta llegar a ${s.repsAntes}.`,
       };
     }
-    const s = siguientePeso(ult.peso, peorSerie, min, ej.paso, corporal, conRIR ? { rir: ult.rir, meta: objetivo.meta } : null);
-    s.peso = cargable(s.peso, 'floor');
-    const rm = unRM(ult.peso, peorSerie);
-    return {
-      tipo: 'sube', peso: s.peso, reps: llenar(min), antes: ult.peso,
-      motivo: `Llegaste a ${max} reps en todas las series con ${fmt(ult.peso)} ${u}.`
-        + (conRIR && !corporal ? ` Con ${fmt(s.peso)} vuelves a unas ${min} reps${s.conReserva ? `, con ${objetivo.meta} en reserva` : ''}.` : rm && !corporal ? ` Tu máximo estimado es ${fmt(rm, 0)} ${u}: con ${fmt(s.peso)} vuelves a unas ${min} reps.` : ` Sube y vuelve a ${min} reps.`),
-      nota: s.justo ? null
-        : `El salto más chico es de ${fmt((s.peso / ult.peso - 1) * 100, 0)} %, que es mucho. Si no sacas ${min} reps, quédate en ${fmt(ult.peso)} ${u} hasta llegar a ${s.repsAntes}.`,
-    };
   }
 
   // 2. Dos sesiones seguidas por debajo del mínimo con el mismo peso: baja.
@@ -238,14 +294,12 @@ export function recomendar(previas, plan, ej) {
     };
   }
 
-  // 3. Mismo peso, una repetición más por serie.
-  const metas = Array.from({ length: n }, (_, i) => {
-    const r = ult.reps[i] ?? ult.reps[ult.reps.length - 1];
-    return Math.min(max, Math.max(min, r + 1));
-  });
-  let motivo = `Mismo peso, una rep más por serie. Al llegar a ${max} en todas, subes.`;
+  // 3. Mismo peso, una repetición más en total.
+  const metas = unaMas(ult.reps, n, plan);
+  let motivo = `Mismo peso. Con una rep más en total ya avanzas; si te salen más, hazlas. ${n > 1 ? `Subes cuando la primera serie llegue a ${max} y las demás a ${max - 1}` : `Al llegar a ${max}, subes`}.`;
   if (quedoCorto(ult, min)) motivo = `Quedaste abajo de ${min} reps, normal al subir de peso. Repite ${fmt(ult.peso)} ${u}.`;
-  else if (peorSerie >= max) motivo = `Llegaste a ${max}, pero solo en ${hechas} de ${pedidas} series con ${fmt(ult.peso)} ${u}. Complétalas para subir.`;
+  else if (saltoGrande) motivo = `Ya casi: el siguiente peso es un salto grande, así que aquí conviene llegar a ${max} en todas las series.`;
+  else if (hechas < pedidas && peorSerie >= max - 1 && ult.reps[0] >= max) motivo = `Llegaste al tope, pero solo en ${hechas} de ${pedidas} series con ${fmt(ult.peso)} ${u}. Complétalas para subir.`;
 
   const peso = cargable(ult.peso, 'round');
   if (otraUnidad) {
@@ -253,17 +307,17 @@ export function recomendar(previas, plan, ej) {
     motivo = `La vez pasada: ${fmt(s.peso)} ${s.unidad}, que son ${fmt(ult.peso)} ${u}. Lo más cercano que puedes cargar es ${fmt(peso)} ${u}.`;
   }
 
-  // Aviso de estancamiento: tres sesiones con el mismo peso y sin sumar reps.
+  // 4. Estancado: una sesión ligera solo en este ejercicio y se vuelve al mismo peso.
   let nota = null;
-  const tres = ultimas.slice(0, 3);
-  if (tres.length === 3 && tres.every((r) => r.peso === ult.peso) && Math.max(sumar(tres[0].reps), sumar(tres[1].reps)) <= sumar(tres[2].reps)) {
-    const pasos = Math.max(1, Math.round((ult.peso * 0.1) / ej.paso));
-    const alivio = redondear(ult.peso - pasos * ej.paso);
-    const rirs = tres.map((r) => r.series.map((s) => s.rir).filter((x) => !sinRIR(x)));
-    if (rirs.every((x) => x.length) && promedio(rirs.map(promedio)) >= 3) {
-      nota = 'Llevas 3 sesiones sin sumar reps y te quedaban 3 o más. Acércate más al límite antes de cambiar otra cosa.';
-    } else nota = 'Llevas 3 sesiones sin sumar reps. Descansa más entre series'
-      + (alivio > 0 ? ` o baja a ${fmt(alivio)} ${u} una semana y vuelve a subir.` : '.');
+  if (estancado(ultimas)) {
+    const ligero = cargable(redondear(ult.peso - Math.max(1, Math.round((ult.peso * ALIVIO) / ej.paso)) * ej.paso), 'floor');
+    if (sobraba(ultimas)) nota = `Llevas ${ESTANCADO} sesiones sin sumar reps y te quedaban 3 o más. Acércate más al límite antes de cambiar otra cosa.`;
+    else if (conAlivio && ligero > 0) {
+      return {
+        tipo: 'alivio', peso: ligero, reps: mismasReps(ult.reps, n, plan), antes: ult.peso, nota: null,
+        motivo: `Llevas ${ESTANCADO} sesiones sin sumar reps con ${fmt(ult.peso)} ${u}. Hoy haz las mismas reps con ${fmt(ligero)} ${u}, sin forzar, y la próxima vuelves a ${fmt(ult.peso)}.`,
+      };
+    } else nota = `Llevas ${ESTANCADO} sesiones sin sumar reps. Descansa más entre series.`;
   }
   return { tipo: 'repite', peso, reps: metas, motivo, nota };
 }
@@ -332,7 +386,7 @@ export function completar(estado) {
       const id = resolver(estado, item, g.id);
       if (id && !estado.ejercicios[id]) {
         estado.ejercicios[id] = { ...estado.ejercicios[item.exId], ...medidaDe(estado, item.exId, g.id), id, gimnasio: g.id };
-        delete estado.ejercicios[id].marca; // vive en el original
+        delete estado.ejercicios[id].marca; // viven en el original
       }
     }
   }
@@ -463,6 +517,7 @@ export function equivalencia(estado, de, a, antesDe = null) {
   if (estado.ejercicios[de].tipo === 'mancuernas') return 1; // una mancuerna pesa igual en todos lados
   const filas = [...historial(estado, de), ...historial(estado, a)]
     .filter((f) => !antesDe || f.sesion.inicio < antesDe)
+    .filter((f) => !fueLigera(estado, f.sesion, f.entrada)) // no muestran lo que puedes
     .sort((x, y) => porFecha(x.sesion, y.sesion))
     .map((f) => ({ ex: f.entrada.exId, rutina: f.sesion.rutina, rm: resumir(f.entrada, 'kg').rm }))
     .filter((f) => f.rm);
@@ -497,7 +552,7 @@ export function sugerir(estado, rutina, exId, plan, gym, antesDe = null) {
   if (!ultima || ultima.entrada.exId === exId) return propia();
 
   const otro = ultima.entrada.exId;
-  const alla = proponer(estado, otro, plan, gimnasioDe(estado, ultima.sesion), previas(estado, rutina, otro, antesDe).map((f) => f.entrada));
+  const alla = proponer(estado, otro, plan, gimnasioDe(estado, ultima.sesion), previas(estado, rutina, otro, antesDe).map((f) => f.entrada), false);
   if (!(alla.peso > 0)) return propia();
   const sabida = equivalencia(estado, otro, exId, antesDe);
   const de = estado.ejercicios[otro]; const a = estado.ejercicios[exId];
@@ -626,8 +681,9 @@ export const volumenSemana = (estado, semana, trabajoDe) => sumarVolumen(estado,
 // Lo que suman A, B y C en ese gimnasio si se hacen una vez cada una.
 export const volumenPlan = (estado, gym, trabajoDe) => sumarVolumen(estado, RUTINAS
   .flatMap((r) => estado.rutinas[r])
-  .map((it) => ({ exId: resolver(estado, it, gym), series: it.series }))
-  .filter((x) => x.exId), trabajoDe);
+  .map((it) => ({ it, exId: resolver(estado, it, gym) }))
+  .filter((x) => x.exId)
+  .map(({ it, exId }) => ({ exId, series: it.series })), trabajoDe);
 
 // ---------- Textos, exportar y restaurar ----------
 
@@ -662,12 +718,21 @@ export const estadoVacio = () => ({
   respaldo: { fecha: null, sesiones: 0 },
 });
 
+// Hubo un ciclo de fuerza que solo se probó en la Mac: sus sesiones pasan al plan de la rutina.
+function quitarCiclo(datos) {
+  for (const e of Object.values(datos.ejercicios)) delete e?.ciclo;
+  for (const s of [...(Array.isArray(datos.sesiones) ? datos.sesiones : []), datos.activa]) {
+    for (const e of Array.isArray(s?.entradas) ? s.entradas : []) if (e?.plan?.ciclo?.base) e.plan = e.plan.ciclo.base;
+  }
+}
+
 // Revisa una copia antes de aceptarla; si algo no cuadra, lanza un error claro.
 export function validar(datos) {
   const mal = (que) => { throw new Error(`Este archivo no es una copia válida de Overload: ${que}.`); };
   const esObjeto = (x) => x && typeof x === 'object' && !Array.isArray(x);
   if (!esObjeto(datos) || datos.v !== 1) mal('no reconozco el formato');
   if (!esObjeto(datos.ejercicios)) mal('faltan los ejercicios');
+  quitarCiclo(datos);
   for (const [id, e] of Object.entries(datos.ejercicios)) {
     if (e?.id !== id || typeof e.nombre !== 'string' || !(e.paso > 0) || !['kg', 'lb'].includes(e.unidad)
       || (e.marca !== undefined && !(Number.isFinite(e.marca?.peso) && e.marca.peso >= 0 && Number.isInteger(e.marca.reps) && e.marca.reps > 0 && !Number.isNaN(Date.parse(e.marca.fecha))))

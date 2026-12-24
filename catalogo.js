@@ -103,9 +103,9 @@ export const alternativasDe = (nombre) => [...new Set(ALTERNATIVAS.filter((a) =>
 
 // Rutina inicial (lunes A, miércoles B, viernes C): [nombre, series, mínimo, máximo, minutos de descanso].
 export const RUTINA_INICIAL = {
-  A: [['Press banca', 3, 5, 8, '3 a 4'], ['Remo en barra T', 3, 5, 8, '3 a 4'], ['Elevaciones con mancuerna', 3, 6, 10, '2 a 3'], ['Remo cerrado', 3, 6, 10, '2 a 3'], ['Extensión de pierna', 3, 8, 12, '2'], ['Curl femoral', 3, 8, 12, '2']],
+  A: [['Press banca', 3, 4, 6, '3 a 4'], ['Remo en barra T', 3, 5, 8, '3 a 4'], ['Elevaciones con mancuerna', 3, 6, 10, '2 a 3'], ['Remo cerrado', 3, 6, 10, '2 a 3'], ['Extensión de pierna', 3, 8, 12, '2'], ['Curl femoral', 3, 8, 12, '2']],
   B: [['Fondos con lastre', 3, 5, 8, '3 a 4'], ['Dominadas', 3, 5, 8, '3 a 4'], ['Hack squat', 3, 6, 10, '2 a 3'], ['Sentadilla búlgara', 3, 6, 10, '2 a 3'], ['Aperturas en máquina', 3, 8, 12, '2'], ['Remo en barra T', 3, 8, 12, '2']],
-  C: [['Sentadilla', 4, 5, 8, '3 a 4'], ['Peso muerto', 4, 5, 8, '3 a 4'], ['Press inclinado en máquina', 4, 6, 10, '2 a 3'], ['Remo Gironda', 4, 6, 10, '2 a 3'], ['Elevaciones laterales en máquina', 4, 8, 12, '2'], ['Extensión de tríceps', 4, 8, 12, '2']],
+  C: [['Sentadilla', 4, 4, 6, '3 a 4'], ['Peso muerto', 4, 4, 6, '3 a 4'], ['Press inclinado en máquina', 4, 6, 10, '2 a 3'], ['Remo Gironda', 4, 6, 10, '2 a 3'], ['Elevaciones laterales en máquina', 4, 8, 12, '2'], ['Extensión de tríceps', 4, 8, 12, '2']],
 };
 
 const crear = (nombre) => {
@@ -115,12 +115,15 @@ const crear = (nombre) => {
 };
 
 // Cambios a la rutina ya cargada. Se aplican una sola vez; el historial del anterior se conserva.
-const VERSION_RUTINA = 2;
+const VERSION_RUTINA = 3;
 const CAMBIOS = { 'press-militar-en-maquina': 'Fondos con lastre', pullover: 'Extensión de tríceps' };
+const PESADOS = ['press-banca', 'sentadilla', 'peso-muerto']; // versión 3: de 5–8 a 4–6 reps
 function actualizarRutina(estado) {
-  if (estado.versionRutina >= VERSION_RUTINA) return estado;
+  const version = estado.versionRutina ?? 1;
+  if (version >= VERSION_RUTINA) return estado;
   for (const item of Object.values(estado.rutinas).flat()) {
-    const nombre = CAMBIOS[item.exId];
+    if (PESADOS.includes(item.exId) && item.min === 5 && item.max === 8) Object.assign(item, { min: 4, max: 6 });
+    const nombre = version < 2 && CAMBIOS[item.exId];
     if (!nombre) continue;
     const ej = crear(nombre);
     estado.ejercicios[ej.id] ??= ej;

@@ -4,6 +4,7 @@ import {
   sesionesDe, historial, previas, calcularPRs, numeroSemana, mismaSemana, siguienteRutina,
   ejercicioEn, ponerMedida, ponerUnidadGimnasio, convertirCargable, esLibre, gimnasiosActivos, gimnasioDe, resolver, completar, ponerEnGimnasio,
   hayEn, marcarHay, cambiarMaquina, otrasMaquinas,
+  llegoAlTope, fueLigera,
   RIR_MAX, sinRIR, rpeTxt, objetivoRIR, volumenSemana, volumenPlan,
   fmt, redondear, aCSV, estadoVacio, validar,
 } from './logica.js';
@@ -111,7 +112,7 @@ const seriesTxt = (r, ej) => {
 const planTxt = (p) => `${p.series} × ${p.min}–${p.max}`;
 const descansoTxt = (p) => (p.descanso ? `Descansa ${p.descanso} min` : null);
 const metaTxt = (reps) => (reps.every((x) => x === reps[0]) ? String(reps[0]) : reps.join(' · '));
-const FLECHA = { sube: '▲', baja: '▼', igual: '=', nuevo: '•' };
+const FLECHA = { cumple: '✓', sube: '▲', baja: '▼', igual: '=', nuevo: '•' };
 const etiquetaDir = (c) => h('span', { class: `etq ${c.dir}` }, h('span', { 'aria-hidden': 'true' }, FLECHA[c.dir]), c.texto);
 
 const ejDe = (exId, gym) => ejercicioEn(estado, exId, gym);
@@ -186,7 +187,8 @@ function pantallaHoy() {
 
   const elegida = vista.rutina ?? siguienteRutina(estado);
   const gym = estado.gimnasio;
-  const items = estado.rutinas[elegida].map((it) => ({ ...it, exId: resolver(estado, it, gym) })).filter((it) => it.exId);
+  const items = estado.rutinas[elegida].map((it) => ({ it, exId: resolver(estado, it, gym) })).filter((x) => x.exId)
+    .map(({ it, exId }) => ({ ...it, exId }));
   const pendientes = estado.sesiones.length - estado.respaldo.sesiones;
   return { cuerpo: [
     cabeza,
@@ -213,7 +215,7 @@ function pantallaHoy() {
           return h('li', {}, h('div', { class: 'renglon' },
             h('span', { class: 'orden' }, String(i + 1)),
             h('div', { class: 'crece' }, h('strong', {}, ej.nombre), h('span', { class: 'chico' }, [`${planTxt(it)} reps`, descansoTxt(it)].filter(Boolean).join('. '))),
-            cargaReco(reco, ej)));
+            cargaReco(reco, ej, it)));
         })),
       ]
       : h('div', { class: 'placa vacio' },
@@ -225,11 +227,11 @@ function pantallaHoy() {
   ] };
 }
 
-function cargaReco(reco, ej) {
+function cargaReco(reco, ej, plan) {
   if (reco.peso === null) return h('div', { class: 'carga' }, h('small', {}, 'Primera vez'));
   return h('div', { class: 'carga' }, pesoTxt(reco.marca ?? reco.peso, enKg(ej)),
     enLibras(ej) && reco.peso > 0 && h('small', {}, `aquí ${pesoTxt(reco.peso, ej)}`),
-    h('small', {}, reco.tipo === 'sube' ? h('span', { class: 'etq amarilla' }, `Subes, busca ${reco.reps[0]}`) : `busca ${metaTxt(reco.reps)}`));
+    h('small', {}, reco.tipo === 'sube' ? h('span', { class: 'etq amarilla' }, `Subes, busca ${reco.reps[0]}`) : `${reco.tipo === 'alivio' ? 'ligera, ' : ''}busca ${metaTxt(reco.reps)}`));
 }
 
 // Al empezar siempre se confirma dónde: de ahí salen las máquinas y los pesos.
@@ -282,7 +284,7 @@ function pantallaEntreno() {
           h('span', { class: 'orden' }, String(i + 1)),
           h('div', { class: 'crece' }, h('strong', {}, ej.nombre),
             h('span', { class: 'chico' }, n >= e.plan.series ? `✓ ${n} series` : `${n} de ${e.plan.series} series`)),
-          n ? h('div', { class: 'carga' }, seriesTxtCorto(e, ej)) : cargaReco(reco, ej)));
+          n ? h('div', { class: 'carga' }, seriesTxtCorto(e, ej)) : cargaReco(reco, ej, e.plan)));
       })),
       h('button', { class: 'enlace', onclick: () => elegirEjercicio(agregarSoloHoy, { gym: gimnasioDe(estado, a) }) }, '+ Agregar un ejercicio solo hoy'),
       h('button', { class: `boton ancho ${falta >= 0 ? 'fondo-suelto' : 'primario'}`, onclick: terminar }, 'Terminar entrenamiento'),
@@ -380,12 +382,14 @@ function pantallaSerie() {
         reco.peso === null ? h('p', {}, `Primera vez: elige un peso con el que te salgan de ${e.plan.min} a ${e.plan.max} reps.`) : h('div', { class: 'meta-hoy' },
           h('span', {}, 'Tu meta'),
           h('span', { class: 'num' }, `${pesoTxt(reco.marca ?? reco.peso, enKg(ej))} × ${metaTxt(reco.reps)}`),
-          reco.tipo === 'sube' && h('span', { class: 'etq amarilla' }, `Subes ${fmt(redondear((reco.marca ?? reco.peso) - reco.antes))} ${enKg(ej).unidad}`)),
+          reco.tipo === 'sube' && h('span', { class: 'etq amarilla' }, `Subes ${fmt(redondear((reco.marca ?? reco.peso) - reco.antes))} ${enKg(ej).unidad}`),
+          reco.tipo === 'alivio' && h('span', { class: 'etq' }, 'Sesión ligera')),
+        reco.tipo === 'alivio' && h('p', {}, reco.motivo),
         enLibras(ej) && reco.peso > 0 && h('p', {}, `Aquí carga ${pesoTxt(reco.peso, ej)}.`),
         reco.otro && h('p', {}, `Lo último fue en ${reco.otro.gimnasio}: ${seriesTxt(resumirEn(reco.otro.entrada, reco.otro.ej), reco.otro.ej)}.`),
         reco.otro && !reco.otro.sabida && h('p', { class: 'chico' }, 'Es tu primera vez con esta máquina aquí. Si la sientes distinta, cambia el peso: la app aprende la diferencia.'),
         reco.nota && h('p', { class: 'chico' }, reco.nota),
-        h('p', { class: 'chico' }, [e.plan.descanso && `${descansoTxt(e.plan)} entre series.`, objetivoRIR(e.plan).texto].filter(Boolean).join(' '))),
+        h('p', { class: 'chico' }, [e.plan.descanso && `${descansoTxt(e.plan)} entre series.`, reco.tipo === 'alivio' ? 'Termina cada serie sin llegar al límite.' : objetivoRIR(e.plan).texto].filter(Boolean).join(' '))),
       !filas.length && !reco.otro && botonMarca(e.exId, gym),
       tabla,
       h('section', { class: 'placa' }, desplegable('Más opciones',
@@ -399,10 +403,10 @@ function pantallaSerie() {
           ponerMedida(estado, e.exId, gym, { unidad: u, paso });
           guardar(); pintar();
         }))),
-      h('section', { class: 'placa pila' },
+      reco.tipo !== 'alivio' && h('section', { class: 'placa pila' },
         h('h2', {}, 'Cuánto te falta para subir de peso'),
         zonaEscalera,
-        h('p', { class: 'chico' }, `Cada columna es una repetición y cada raya, una serie: fuerte lo de hoy, tenue lo de la vez pasada. Cuando ${e.plan.series === 1 ? 'tu serie llegue' : `tus ${e.plan.series} series lleguen`} a ${e.plan.max}, toca subir.`),
+        h('p', { class: 'chico' }, `Cada columna es una repetición y cada raya, una serie: fuerte lo de hoy, tenue lo de la vez pasada. ${e.plan.series === 1 ? `Cuando tu serie llegue a ${e.plan.max}` : `Cuando la primera llegue a ${e.plan.max} y las demás a ${e.plan.max - 1}`}, toca subir.`),
         reco.peso !== null && h('p', { class: 'chico' }, reco.motivo)),
     ],
   };
@@ -451,12 +455,12 @@ const botonesRIR = (actual, alElegir) => h('div', { class: 'segmentos rir', role
   }, v === RIR_MAX ? '5+' : String(v))));
 const ponerRIR = (s, v) => { if (sinRIR(v)) delete s.rir; else s.rir = v; };
 
-// Sale al guardar una serie, junto al botón, y no frena el registro.
+// Sale al guardar la última serie, junto al botón, y no frena el registro.
 function preguntaRIR(e, n) {
   const s = e.series.at(-1);
-  if (!s || s.cal) return null;
+  if (!s || s.cal || n < e.plan.series) return null;
   return h('div', { class: 'pregunta-rir' },
-    h('p', { class: 'chico' }, `${n >= e.plan.series ? 'Última serie' : `Serie ${n} (opcional)`}: ¿cuántas reps más te salían?`),
+    h('p', { class: 'chico' }, 'Última serie: ¿cuántas reps más te salían? (opcional)'),
     botonesRIR(s.rir, (v) => {
       const previo = s.rir;
       ponerRIR(s, v);
@@ -475,15 +479,17 @@ function escalera(e, ejAqui, anterior, filas) {
   const repsHoy = hoy?.reps ?? [];
   const repsAntes = antes && antes.peso === peso ? antes.reps : [];
   const cuantas = Math.max(series, repsHoy.length);
-  const listo = repsHoy.length >= series && Math.min(...repsHoy) >= max;
+  const listo = llegoAlTope(repsHoy, series, max);
   // Ya completas: lo mismo que se va a proponer la próxima vez. Antes: un cálculo aproximado.
   const proxima = listo ? recomendar([e, ...filas.map((f) => f.entrada)].map((x) => (compartido(ej) ? entradaEn(x, ej) : x)), e.plan, ej) : null;
   const objetivo = objetivoRIR(e.plan).meta;
   const usaRIR = [...(hoy?.series ?? []), ...(antes?.series ?? [])].some((s) => !sinRIR(s.rir));
-  const meta = proxima?.peso ?? siguientePeso(peso, max, min, ej.paso, ej.tipo === 'corporal', usaRIR ? { rir: objetivo, meta: objetivo } : null).peso;
+  const con = (reps) => siguientePeso(peso, reps, min, ej.paso, ej.tipo === 'corporal', usaRIR ? { rir: objetivo, meta: objetivo } : null);
+  const pronto = con(series > 1 ? max - 1 : max); // si el salto es grande, hacen falta todas al tope
+  const meta = proxima?.peso ?? (pronto.justo ? pronto : con(max)).peso;
   const repite = proxima && proxima.tipo !== 'sube';
   const escalones = Array.from({ length: max - min + 1 }, (_, k) => min + k);
-  return h('div', { class: 'escalera', role: 'img', 'aria-label': `Rango de ${min} a ${max} reps con ${pesoTxt(peso, ej)}. Hoy: ${repsHoy.join(', ') || 'nada todavía'}. Vez pasada: ${repsAntes.join(', ') || 'otro peso o sin registro'}. ${proxima ? `La próxima: ${pesoTxt(meta, ej)}` : `Al completar ${max} en ${series} series subes a ${pesoTxt(meta, ej)}`}.` },
+  return h('div', { class: 'escalera', role: 'img', 'aria-label': `Rango de ${min} a ${max} reps con ${pesoTxt(peso, ej)}. Hoy: ${repsHoy.join(', ') || 'nada todavía'}. Vez pasada: ${repsAntes.join(', ') || 'otro peso o sin registro'}. ${proxima ? `La próxima: ${pesoTxt(meta, ej)}` : `Al llegar al tope subes a ${pesoTxt(meta, ej)}`}.` },
     escalones.map((r) => h('div', { class: 'escalon' },
       h('div', { class: 'rayas' }, Array.from({ length: cuantas }, (_, i) => h('i', { class: repsHoy[i] >= r ? 'hoy' : repsAntes[i] >= r ? 'antes' : '' }))),
       h('b', {}, String(r)))),
@@ -602,7 +608,8 @@ function editarSerie(e, s, ejVisto, alTerminar) {
   const copia = { peso: s.peso, reps: s.reps, cal: s.cal };
   let rir = s.rir;
   const zonaRIR = h('div', { class: 'pila junta' });
-  const dibujarRIR = () => zonaRIR.replaceChildren(...(copia.cal ? [] : [
+  const conRIR = !sinRIR(s.rir) || (efectivas(e).at(-1) === s && efectivas(e).length >= e.plan.series);
+  const dibujarRIR = () => zonaRIR.replaceChildren(...(copia.cal || !conRIR ? [] : [
     h('p', { class: 'chico' }, '¿Cuántas reps más te salían? (opcional)'), botonesRIR(rir, (v) => { rir = v; dibujarRIR(); })]));
   dibujarRIR();
   const listo = () => { guardar(); cerrarDialogo(); (alTerminar ?? pintar)(); };
@@ -624,7 +631,7 @@ function editarSerie(e, s, ejVisto, alTerminar) {
 function pantallaSesion() {
   const s = estado.sesiones.find((x) => x.id === vista.id);
   if (!s) return pantallaHoy();
-  const cuenta = { sube: 0, igual: 0, baja: 0, nuevo: 0 };
+  const cuenta = { cumple: 0, sube: 0, igual: 0, baja: 0, nuevo: 0 };
   let totalPR = 0;
   const bloques = s.entradas.map((e) => {
     const aqui = ejDe(e.exId, gimnasioDe(estado, s));
@@ -632,7 +639,7 @@ function pantallaSesion() {
     const r = resumirEn(e, ej);
     const anterior = previas(estado, s.rutina, e.exId, s.inicio)[0];
     const antes = anterior && resumirEn(anterior.entrada, ej);
-    const c = comparar(antes, r, ej.unidad);
+    const c = r && fueLigera(estado, s, e) ? { dir: 'cumple', texto: 'Sesión ligera' } : comparar(antes, r, ej.unidad);
     if (c) cuenta[c.dir]++;
     const { porSerie } = calcularPRs(estado, e.exId);
     totalPR += e.series.filter((x) => porSerie.has(x.id)).length;
@@ -647,6 +654,7 @@ function pantallaSesion() {
   });
   const partes = [
     cuenta.sube && `${cuenta.sube} ${cuenta.sube === 1 ? 'ejercicio subió' : 'ejercicios subieron'}`,
+    cuenta.cumple && `${cuenta.cumple} ${cuenta.cumple === 1 ? 'fue sesión ligera' : 'fueron sesión ligera'}`,
     cuenta.igual && `${cuenta.igual} igual`, cuenta.baja && `${cuenta.baja} abajo`, cuenta.nuevo && `${cuenta.nuevo} por primera vez`,
     totalPR && `${totalPR} ${totalPR === 1 ? 'PR' : 'PRs'}`,
   ].filter(Boolean);
@@ -707,7 +715,7 @@ function pantallaComparar() {
       const x = buscar(antesS, id); const y = buscar(ahoraS, id);
       const { ej } = y ?? x ?? { ej: ejDe(id, gymDe(ahoraS)) };
       const entre = x && y && x.entrada.exId !== y.entrada.exId;
-      const c = entre ? compararEntre(estado, x, y)
+      const c = y && fueLigera(estado, y.sesion, y.entrada) ? { dir: 'cumple', texto: 'Sesión ligera' } : entre ? compararEntre(estado, x, y)
         : x && y ? comparar(resumirEn(x.entrada, ej), y.r, ej.unidad) : { dir: 'nuevo', texto: y ? 'Nuevo' : 'No se hizo' };
       const lado = (f, cls) => h('div', { class: cls }, f
         ? [h('div', { class: 'num' }, pesoTxt(f.r.peso, f.ej)), h('div', { class: 'chico' }, `${f.r.series.map(repsTxt).join(' · ')} reps`)]
@@ -912,10 +920,12 @@ function pantallaAjustes() {
         h('button', { class: 'boton', onclick: exportarCSV }, 'Exportar CSV'))),
     h('h2', {}, 'Cómo se calcula tu siguiente peso'),
     h('section', { class: 'placa metodo' },
-      h('p', {}, 'Con el mismo peso, buscas una repetición más cada semana. Cuando todas tus series llegan al tope del rango, la app te sube el peso y vuelves al mínimo.'),
+      h('p', {}, 'Con el mismo peso, buscas al menos una repetición más en total. Cuando la primera serie llega al tope del rango y las demás quedan a una rep o menos, la app te sube el peso y vuelves al mínimo. Si el salto de peso es grande, espera a que lleguen todas.'),
       h('p', {}, 'El peso nuevo sale de tu máximo estimado: peso × (1 + reps ÷ 30). Por ejemplo, 60 kg × 8 equivale a un máximo de 76 kg, y con 65 kg te quedas en unas 5 reps. Nunca sube más de 10 %, salvo que el salto más chico de tu equipo sea mayor.'),
-      h('p', {}, 'Si anotas cuántas reps más te salían, también cuenta: deja margen al subir y, si llegaste al tope sin margen, te pide repetir una vez. En el historial sale con arroba: @8 es que te quedaban 2, @9 que te quedaba 1 y @10 que no salía otra.'),
-      h('p', {}, 'Si quedas dos sesiones seguidas por debajo del mínimo, te sugiere bajar un poco. Es una guía: siempre puedes cambiar el peso al registrar.')),
+      h('p', {}, 'Si en la última serie anotas cuántas reps más te salían, también cuenta: deja margen al subir y, si llegaste al tope sin margen, te pide repetir una vez. En el historial sale con arroba: @8 es que te quedaban 2, @9 que te quedaba 1 y @10 que no salía otra.'),
+      h('p', {}, 'Si quedas dos sesiones seguidas por debajo del mínimo, te sugiere bajar un poco. Si llevas tres sin sumar reps, te propone una sesión ligera, con 10 % menos o lo más cercano que se pueda cargar, solo en ese ejercicio, y a la siguiente vuelves a tu peso. Es una guía: siempre puedes cambiar el peso al registrar.')),
+    h('h2', {}, 'Acerca de'),
+    h('section', { class: 'placa pila junta' }, h('strong', {}, 'Overload'), h('p', {}, 'Esta aplicación fue creada por Alan de Diego.')),
   ] };
 }
 
